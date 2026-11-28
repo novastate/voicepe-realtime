@@ -120,6 +120,7 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
                 try:
                     await skicka({"type": "phase", "value": "idle", "followup": False})
                     phase_emitter._current = "idle"   # its own debounced idle is then a duplicate, not a new window
+                    phase_emitter.idle_since = time.monotonic()   # what _emit would have set (Opus review r5)
                 except Exception as e:
                     logger.warning(f"⚠️ live11: closing idle not sent ({e!r})")
             asyncio.get_running_loop().create_task(service.sov_begaran("användaren avslutade"))

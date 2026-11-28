@@ -1064,11 +1064,24 @@ async def test_miss_pa_snabbvagen_gar_till_core(monkeypatch):
         await s.sova("klar")
 
 
-def test_las_larm_och_garage_tar_aldrig_snabbvagen():
-    """Only plain light orders go to HA directly; everything else (locks, alarm, garage) stays Core's, with its rules."""
+@pytest.mark.asyncio
+async def test_las_larm_och_garage_tar_aldrig_snabbvagen(monkeypatch):
+    """Opus r5: 'stäng av garageporten' and 'slå av låset' pass bana0.komplett_kommando; the fast road refuses them
+    itself, so they always go to Core with its rules."""
     from app import bana0
-    for t in ("lås upp ytterdörren", "larma av huset", "öppna garaget", "stäng garageporten"):
-        assert not bana0.komplett_kommando(t), t
+    anrop = []
+
+    async def prova(text, timeout):
+        anrop.append(text)
+        return bana0.Svar("Klart.")
+
+    monkeypatch.setattr(bana0, "prova", prova)
+    s = _service("ws://x")
+    for t in ("stäng av garageporten", "slå av låset", "slå av larmet", "lås upp ytterdörren", "öppna garaget",
+              "stäng av grinden"):
+        assert await s._snabbvag(t) is None, t
+    assert anrop == []
+    assert await s._snabbvag("släck i kontoret") is not None and anrop == ["släck i kontoret"]
 
 
 def test_snabbvagen_kan_stangas_av(monkeypatch):
@@ -1087,9 +1100,10 @@ def test_hans_tack_och_berom_ar_ett_avslut_men_inte_med_mer_i_turen():
         assert openai_live_11.ar_nojd_avslut(t), t
     for t in nej:
         assert not openai_live_11.ar_nojd_avslut(t), t
-    # "Bra" as the answer to his own question ("Hur mår du?") is no ending; "tack" still is.
+    # After his own question ("Ska jag släcka i köket?") a "bra" or "ja tack" is an answer, not an ending (Opus r5 P1).
     assert not openai_live_11.ar_nojd_avslut("Bra", bjorn_fragade=True)
-    assert openai_live_11.ar_nojd_avslut("Bra, tack", bjorn_fragade=True)
+    assert not openai_live_11.ar_nojd_avslut("Ja tack", bjorn_fragade=True)
+    assert openai_live_11.ar_nojd_avslut("Nej, det var allt", bjorn_fragade=True)
 
 
 @pytest.mark.asyncio
@@ -1127,9 +1141,65 @@ async def test_nojd_anvandare_ger_inget_fonster_och_sessionen_vilar_direkt():
     assert fas.onskat == 2 and len(sovit) == 1
 
 
+@pytest.mark.asyncio
+async def test_ingen_stangning_medan_en_uppgift_kor():
+    be = FakeBackend(hall=True)
+    s = _service("ws://x", be)
+    await s.delegering.skapad("d1", "Vad är det på kalendern i morgon?")
+    await asyncio.sleep(0)
+    s._sista_anv_tur = "Tack."
+    assert not s.anv_avslutade()   # Core is still answering: its result must be told
+    be.slapp.set()
+    await s.delegering.uppdrag[-1].task
+
+
+@pytest.mark.asyncio
+async def test_en_vakts_nej_ar_inget_husdata():
+    """Opus r5: a guard's refusal comes back as {"result": "..."}; it must not be told as verified house data."""
+    s = _service("ws://x")
+
+    async def hus_oversikt(params):
+        await params.result_callback({"result": "Anropet avbröts av användaren och körs inte igen."})
+
+    s.register_function("hus_oversikt", hus_oversikt)
+    assert await s._snabbvag("hur ser det ut i huset") is None
+
+
+@pytest.mark.asyncio
+async def test_snabbvagen_syns_for_dubblettsparren_medan_den_kor(monkeypatch):
+    from app import bana0
+    vanta = asyncio.Event()
+    anrop = []
+
+    async def prova(text, timeout):
+        anrop.append(text)
+        await vanta.wait()
+        return bana0.Svar("Släckt.")
+
+    monkeypatch.setattr(bana0, "prova", prova)
+    sent = []
+    s = _service("ws://x")
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+    t1 = asyncio.get_running_loop().create_task(s.delegering.skapad("d1", "släck i kontoret"))
+    await asyncio.sleep(0.02)
+    assert await s.delegering.skapad("d2", "släck i kontoret") is None   # a duplicate while the first runs
+    vanta.set()
+    await t1
+    assert anrop == ["släck i kontoret"]
+
+
 def test_policyn_har_naturliga_avslut_utan_tonregler():
     huvud = openai_live_11.LIVE11_HUVUD
     assert "ingen fråga om det var något mer" in huvud and "svara med några få ord" in huvud
     assert "följdfråga" in huvud
     for ord_ in ("tonhöjd", "tempo", "röstläge", "en eller två korta meningar", "granne"):
         assert ord_ not in huvud.lower()
+
+
+def test_fraga_kanns_igen_aven_utan_fragetecken():
+    """Live's transcript drops '?': 'du då.' and 'Vill du att jag bokar ...' are questions (journal 2026-11-28)."""
+    for t in ("Tack, bra och lite kvällstrött på ett skönt sätt, du då.", "Det krockar inte. Vill du att jag bokar in det",
+              "Hur mår du?"):
+        assert openai_live_11.slutar_med_fraga(t), t
+    for t in ("Fyra grader och mulet.", "Passa på att andas mellan varven.", ""):
+        assert not openai_live_11.slutar_med_fraga(t), t

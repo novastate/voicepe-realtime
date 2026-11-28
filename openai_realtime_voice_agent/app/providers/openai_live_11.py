@@ -105,7 +105,20 @@ AVSLUT_KARNA = frozenset({"tack", "tackar", "bra", "perfekt", "toppen", "snyggt"
 AVSLUT_FYLL = frozenset({"ja", "nej", "nä", "okej", "ok", "så", "mycket", "va", "vad", "det", "var", "är", "jobbat",
                          "tusen", "hjärtligt", "du", "björn", "riktigt", "helt", "nu", "ju", "jätte", "hej", "då",
                          "god", "natt", "inget", "mer", "gjort", "för", "hjälpen"})
-STARK_AVSLUT = frozenset({"tack", "tackar", "allt", "räcker", "hejdå", "godnatt"})
+STARK_AVSLUT = frozenset({"allt", "räcker", "hejdå", "godnatt"})   # after his own question "ja tack" is a yes, these are not
+
+
+def slutar_med_fraga(text: str) -> bool:
+    """Live's transcript often drops the question mark ("..., du då.", journal 2026-11-28 22:4x): the last sentence is
+    also a question when it ends on a Swedish tag question or starts with a question word."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t.endswith("?"):
+        return True
+    sista = re.split(r"(?<=[.!])\s+", t)[-1].strip(" .!")
+    return bool(re.search(r"(\b(du då|va|eller hur|eller)$)|(^(vill|ska|kan|har|är|hur|vad|vilken|vilket|när|"
+                          r"varför|vem)\b)", sista, re.I))
 
 
 def ar_nojd_avslut(text: str, bjorn_fragade: bool = False) -> bool:
@@ -115,7 +128,7 @@ def ar_nojd_avslut(text: str, bjorn_fragade: bool = False) -> bool:
     t = (text or "").strip()
     if not t or t.endswith("?"):
         return False
-    if bana0.ar_nej(t):
+    if bana0.ar_nej(t) and not bjorn_fragade:
         return True
     ord_ = re_ord(t.lower().replace("hej då", "hejdå").replace("god natt", "godnatt"))
     if not ord_ or len(ord_) > 8 or any(w not in AVSLUT_KARNA | AVSLUT_FYLL for w in ord_):
@@ -455,8 +468,10 @@ class OpenAILive11Service(OpenAILiveService):
         """Round 5 (Henrik: "det är HANS avslut som ska styra"): the user's whole last turn was a thanks, praise or
         that-is-all. Evaluated once per answer; the turn is then spent."""
         text, self._sista_anv_tur = getattr(self, "_sista_anv_tur", ""), ""
+        if self.delegering.pagaende():
+            return False   # a task is still running: its result must still be told (Opus review r5, P1)
         fragade = next((h["text"] for h in reversed(self.historik[:-1]) if h["roll"] == "assistant"), "")
-        return ar_nojd_avslut(text, bjorn_fragade=fragade.rstrip().endswith("?"))
+        return ar_nojd_avslut(text, bjorn_fragade=slutar_med_fraga(fragade))
 
     def ville_prata(self) -> bool:
         """The user said something (his own words, not a listening sound) since the last window: only then is a new
@@ -469,6 +484,7 @@ class OpenAILive11Service(OpenAILiveService):
     HUSFRAGA = re.compile(r"(hur (ser det ut|är läget|är det) (i huset|hemma|här hemma|i hemmet)|läget (i huset|hemma)|"
                           r"husets läge|vad är (tänt|på) (i huset|hemma)|vilka lampor (är|lyser)|är (något|nåt|det något) "
                           r"(tänt|på)|hur varmt är det (inne|i huset|hemma)|temperatur(en)? (inne|i huset|hemma))", re.I)
+    SKYDDAT = re.compile(r"\b(lås\w*|las|larm\w*|garage\w*|port(en)?|grind\w*|dörr\w*|ytterdörr\w*)\b", re.I)
     VADERFRAGA = re.compile(r"\b(väder|vädret|regna|regn|snöa|snö|grader ute|hur kallt|hur varmt|prognos)\b", re.I)
 
     async def _snabbvag(self, text: str) -> Optional[Snabbsvar]:
@@ -482,12 +498,22 @@ class OpenAILive11Service(OpenAILiveService):
             return Snabbsvar("klocka", f"Klockan är {k['tid']}, {k['veckodag']} {k['datum']} (svensk tid).")
         if self.HUSFRAGA.search(t) and not bana0.komplett_kommando(t):
             res = await self.kor_verktyg("hus_oversikt", {}, 3.5)
-            if res is None or _ar_fel(res):
-                return None   # Core takes it, as before
-            return Snabbsvar("hus", res if isinstance(res, str) else json.dumps(res, ensure_ascii=False))
+            data = res if isinstance(res, str) else json.dumps(res, ensure_ascii=False) if res is not None else ""
+            if res is None or _ar_fel(res) or not ('"rum"' in data or "fetched_at" in data):
+                # A guard's refusal ({"result": "..."}) or an error is no house data: Core takes it, as before.
+                logger.info(f"{self._spar} snabbväg hus: inget husdata ({len(data)} tecken), till Core")
+                return None
+            return Snabbsvar("hus", data)
+        if self.SKYDDAT.search(t):
+            return None   # locks, alarm, garage, doors: never a fast road, always Core with its rules (Opus review r5)
         if bana0.komplett_kommando(t) and not klockan.ar_klockfraga(t):
+            t0 = time.monotonic()
             svar = await bana0.prova(t, 2.5)   # HA's conversation agent through Comms: bana 0's road, its rules
             if svar is None:
+                if time.monotonic() - t0 > 2.0:
+                    # A slow miss may be a timeout after HA acted: not sent on to Core as well (no double order).
+                    return Snabbsvar("ljus", "Huset svarade inte i tid; det är okänt om det blev gjort.", fel=True,
+                                     aktioner=[{"tool": "ha_conversation", "utfall": "timeout"}])
                 return None
             fel = bool(getattr(svar, "fel", False))
             return Snabbsvar("ljus", f"Home Assistant svarade: {svar}", fel=fel,

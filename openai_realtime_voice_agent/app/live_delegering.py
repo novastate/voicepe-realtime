@@ -291,22 +291,28 @@ class Delegering:
         uses (klockan_nu locally; Comms' hus_oversikt; HA's conversation agent through Comms, bana 0), behind the same
         door and rules. A miss or an error falls through to Core; nothing is said twice."""
         t0 = self.klocka()
+        # Registered as running BEFORE the road runs: a repeat in the meantime is a duplicate, "avbryt" can see it.
+        u = Uppdrag(op=next(self._nr), delegation_id=delegation_id, fraga=text, gen=self.gen, start_t=start_t, text=text,
+                    task=asyncio.current_task())
+        self.uppdrag = self.uppdrag[-30:] + [u]
         try:
             res = await asyncio.wait_for(self.snabb(text), SNABB_TAK_S)
+        except asyncio.CancelledError:
+            u.status, u.slut_t = "avbruten", self.klocka()
+            raise
         except Exception as e:
             logger.info(f"{self.spar} snabbväg miss ({type(e).__name__}), till Core")
-            return None
+            res = None
         if res is None:
+            self.uppdrag.remove(u)   # not done here: Core takes the request as a new operation
             return None
-        u = Uppdrag(op=next(self._nr), delegation_id=delegation_id, fraga=text, gen=self.gen, start_t=start_t, text=text,
-                    status="fel" if res.fel else "klar", svar=res.text, aktioner=list(res.aktioner), slut_t=self.klocka())
-        self.uppdrag = self.uppdrag[-30:] + [u]
+        u.status, u.svar, u.aktioner, u.slut_t = ("fel" if res.fel else "klar"), res.text, list(res.aktioner), self.klocka()
         logger.info(f"{self.spar} slut op={u.op} snabb={res.typ} utfall={u.status} s={u.slut_t - t0:.2f} "
                     f"(från delegering {u.slut_t - start_t:.2f}) tecken={len(res.text)} aktioner={len(res.aktioner)}")
         data = citat(res.text)
         if len(data) > MAX_TECKEN:
             # Long data (the house overview, up to 6000 chars): silent context in parts, then one spoken request.
-            for i in range(0, min(len(data), 4 * MAX_TECKEN), MAX_TECKEN):
+            for i in range(0, min(len(data), 5 * MAX_TECKEN), MAX_TECKEN):   # hus_oversikt measured 6.9 KB
                 await self._till_live("session.thinking.append", u, "Husets data, del av svaret:\n" + data[i:i + MAX_TECKEN])
             await self._till_live("session.commentary.append", u, res.sag or SNABB_SAMMANFATTA)
         else:
