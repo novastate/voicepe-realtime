@@ -416,14 +416,6 @@ async def test_avstangt_slanger_pauserna_som_forut(monkeypatch):
         await s.sova("klar")
 
 
-def test_policyn_ger_levande_roest_och_korta_svar():
-    # Henrik 2026-11-28: "jämn tonhöjd/samma tempo" gjorde rösten torr och robotisk; policyn ska be om liv, inte monotoni.
-    pol = openai_live_11.LIVE11_POLICY
-    assert "Två eller tre meningar" in pol and "utan utfyllnad" in pol
-    assert "variera tonfall, tempo och betoning" in pol.replace("Låt rösten leva: ", "") or "Variera tonfall" in pol or "variera tonfall" in pol
-    assert "samma röstläge" not in pol and "monoton" in pol
-
-
 # --- TASK-01..03: client delegation through the backend ------------------------------------------------------------------
 
 @pytest.mark.asyncio
