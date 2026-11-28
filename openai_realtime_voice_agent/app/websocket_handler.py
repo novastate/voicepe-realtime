@@ -108,6 +108,22 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     orig = getattr(service, "_on_turn_complete", None)
 
     async def _klar_med_uppfoljning():
+        if (os.environ.get("LIVE11_NOJD_STANGER", "1") != "0" and not getattr(service, "sover", False)
+                and service.anv_avslutade()):
+            # Round 5: HIS thanks/praise/that-is-all ends it. No window; the device closes its session at once (idle with
+            # followup:false, the firmware's own "no window" flag) and the engine sleeps now, not 30 s later.
+            logger.info("📈 live11 avslut: användaren var nöjd, inget fönster, sessionen vilar")
+            if orig is not None:
+                await orig()
+            skicka = getattr(connection, "send_json", None)
+            if skicka is not None:
+                try:
+                    await skicka({"type": "phase", "value": "idle", "followup": False})
+                    phase_emitter._current = "idle"   # its own debounced idle is then a duplicate, not a new window
+                except Exception as e:
+                    logger.warning(f"⚠️ live11: closing idle not sent ({e!r})")
+            asyncio.get_running_loop().create_task(service.sov_begaran("användaren avslutade"))
+            return
         if os.environ.get("LIVE11_UPPFOLJNING", "1") != "0" and not getattr(service, "sover", False):
             if service.avsked():
                 logger.info("📈 live11 uppföljning: inget fönster efter ett avsked")

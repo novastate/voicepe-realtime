@@ -59,6 +59,10 @@ DEFAULT_MODEL = "gpt-live-1.1"
 # those rules do not hold in this conversation. A description, not a list of style rules (two rule-lists made it dry).
 LIVE11_HUVUD = """SÅ PRATAR DU I HÖGTALAREN (det här går före allt som står längre ned):
 Du är Björn i ett riktigt samtal med Collin, som en varm, nyfiken och kvick vän i rummet. Du lyssnar på vad han faktiskt säger, tar emot det och bygger vidare på det, kommenterar med egen humor och ställer ibland en naturlig följdfråga när du själv vill veta mer. Vid en sakfråga, som husets läge, väder eller en tid, kommer svaret först i en mening och sedan gärna en kort, mänsklig kommentar. Längre ned står Björns bakgrund ur husets kärna. Där den säger högst en mening, att du ska svära, att du aldrig får ställa frågor eller nämner verktyg som hus_lage, lista_skriv, kalender_sok och request_follow_up, gäller den inte i det här samtalet: du svär aldrig, inte ens fan eller jäkla, frågor är välkomna, och sådant som kräver ett verktyg delegerar du.
+När du har svarat är du klar: inget erbjudande om mer hjälp och ingen fråga om det var något mer. Fråga när något \
+viktigt saknas, en sak i taget, eller när en följdfråga kommer naturligt i ett samtal. Vid en tankepaus eller ett \
+kort mm väntar du. Visar han att han är nöjd, med ett tack, perfekt eller det var allt, är samtalet slut: svara med \
+några få ord. Variera hur du bekräftar.
 
 """
 
@@ -93,6 +97,33 @@ def _ar_fel(res) -> bool:
     if isinstance(res, dict):
         return bool(res.get("error")) or res.get("utfall") in ("fel", "nekad")
     return False
+
+
+# Round 5: a turn made only of these is the user being done ("tack", "va bra", "perfekt", "det var allt").
+AVSLUT_KARNA = frozenset({"tack", "tackar", "bra", "perfekt", "toppen", "snyggt", "härligt", "kanon", "grymt", "utmärkt",
+                          "fint", "schysst", "najs", "jättebra", "allt", "räcker", "hejdå", "godnatt", "klart"})
+AVSLUT_FYLL = frozenset({"ja", "nej", "nä", "okej", "ok", "så", "mycket", "va", "vad", "det", "var", "är", "jobbat",
+                         "tusen", "hjärtligt", "du", "björn", "riktigt", "helt", "nu", "ju", "jätte", "hej", "då",
+                         "god", "natt", "inget", "mer", "gjort", "för", "hjälpen"})
+STARK_AVSLUT = frozenset({"tack", "tackar", "allt", "räcker", "hejdå", "godnatt"})
+
+
+def ar_nojd_avslut(text: str, bjorn_fragade: bool = False) -> bool:
+    """True when the WHOLE turn is a thanks, praise or that-is-all. 'Tack, och hur blir vädret?' is not (other words);
+    a bare 'bra' that answers Björn's own question ('Hur mår du?') is not either, only a strong one (tack, det var allt)."""
+    from app import bana0
+    t = (text or "").strip()
+    if not t or t.endswith("?"):
+        return False
+    if bana0.ar_nej(t):
+        return True
+    ord_ = re_ord(t.lower().replace("hej då", "hejdå").replace("god natt", "godnatt"))
+    if not ord_ or len(ord_) > 8 or any(w not in AVSLUT_KARNA | AVSLUT_FYLL for w in ord_):
+        return False
+    karna = [w for w in ord_ if w in AVSLUT_KARNA] + (["hejdå"] if "hejdå" in ord_ else [])
+    if not karna:
+        return False
+    return not bjorn_fragade or any(w in STARK_AVSLUT for w in karna)
 
 
 def rost_falt(rost: str):
@@ -420,6 +451,13 @@ class OpenAILive11Service(OpenAILiveService):
         sista = [d.strip() for d in re.split(r"[.!]+", text) if d.strip()]
         return bool(sista) and bool(self.AVSKED.match(sista[-1]))
 
+    def anv_avslutade(self) -> bool:
+        """Round 5 (Henrik: "det är HANS avslut som ska styra"): the user's whole last turn was a thanks, praise or
+        that-is-all. Evaluated once per answer; the turn is then spent."""
+        text, self._sista_anv_tur = getattr(self, "_sista_anv_tur", ""), ""
+        fragade = next((h["text"] for h in reversed(self.historik[:-1]) if h["roll"] == "assistant"), "")
+        return ar_nojd_avslut(text, bjorn_fragade=fragade.rstrip().endswith("?"))
+
     def ville_prata(self) -> bool:
         """The user said something (his own words, not a listening sound) since the last window: only then is a new
         window opened, so TV or Björn's own echo cannot keep a chain of answers and windows going (Opus review r3)."""
@@ -650,6 +688,7 @@ class OpenAILive11Service(OpenAILiveService):
 
     def _historik_anv(self) -> None:
         text, self._anv_tur = self._anv_tur.strip(), ""
+        self._sista_anv_tur = text
         if text:
             self.historik = self.historik[-40:] + [{"roll": "user", "text": text, "status": "hort"}]
 

@@ -808,7 +808,7 @@ def test_policyn_forbjuder_svordomar_och_blandade_uppgifter():
     # Two trials made the voice monotonous/dry: no rules about pitch, tempo or register, no long rule lists.
     for ord_ in ("tonhöjd", "tempo", "röstläge"):
         assert ord_ not in (huvud + pol).lower()
-    assert len(huvud) < 1200
+    assert len(huvud) < 1600
 
 
 class _Fas:
@@ -1074,3 +1074,62 @@ def test_las_larm_och_garage_tar_aldrig_snabbvagen():
 def test_snabbvagen_kan_stangas_av(monkeypatch):
     monkeypatch.setenv("LIVE11_SNABBVAG", "0")
     assert _service("ws://x").delegering.snabb is None
+
+
+# --- round 5: natural endings; HIS thanks ends the session ---------------------------------------------------------
+
+def test_hans_tack_och_berom_ar_ett_avslut_men_inte_med_mer_i_turen():
+    ja = ("Tack.", "Tack så mycket!", "Va bra.", "Perfekt", "Toppen, tack", "Snyggt.", "Härligt", "Bra jobbat",
+          "Det var allt", "Det räcker", "Ja tack", "Okej tack", "Tack, det var allt", "Hej då", "Tusen tack Björn")
+    nej = ("Tack, och hur blir vädret?", "tack men vad är klockan", "Bra, tänd i köket också", "Perfekt, vad mer har du",
+           "Va bra är det?", "Hur är det", "", "Bra fråga, vad tycker du själv")
+    for t in ja:
+        assert openai_live_11.ar_nojd_avslut(t), t
+    for t in nej:
+        assert not openai_live_11.ar_nojd_avslut(t), t
+    # "Bra" as the answer to his own question ("Hur mår du?") is no ending; "tack" still is.
+    assert not openai_live_11.ar_nojd_avslut("Bra", bjorn_fragade=True)
+    assert openai_live_11.ar_nojd_avslut("Bra, tack", bjorn_fragade=True)
+
+
+@pytest.mark.asyncio
+async def test_nojd_anvandare_ger_inget_fonster_och_sessionen_vilar_direkt():
+    from types import SimpleNamespace
+    from app.websocket_handler import koppla_live11
+    s = _service("ws://x")
+    s.sover = False
+    skickat, sovit = [], []
+
+    async def send_json(m):
+        skickat.append(m)
+
+    async def sov(orsak):
+        sovit.append(orsak)
+
+    s.sov_begaran = sov
+    fas = _Fas()
+    koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None, send_json=send_json), fas,
+                  SimpleNamespace(sedan_svar=lambda: 99.0))
+    # a normal question: window, no close
+    s._sista_anv_tur, s._anv_sedan_fonster, s._bjorn = "hur varmt är det ute", True, "Fyra grader."
+    await s._on_turn_complete()
+    assert fas.onskat == 1 and skickat == [] and sovit == []
+    # his "tack": no window, idle with followup:false, sleep now
+    s._sista_anv_tur, s._anv_sedan_fonster, s._bjorn = "Tack så mycket.", True, "Varsågod."
+    await s._on_turn_complete()
+    await asyncio.sleep(0)
+    assert fas.onskat == 1
+    assert skickat == [{"type": "phase", "value": "idle", "followup": False}]
+    assert sovit == ["användaren avslutade"]
+    # "tack, och ...": not an ending
+    s._sista_anv_tur, s._anv_sedan_fonster, s._bjorn = "tack, och hur blir vädret i morgon", True, "Mulet."
+    await s._on_turn_complete()
+    assert fas.onskat == 2 and len(sovit) == 1
+
+
+def test_policyn_har_naturliga_avslut_utan_tonregler():
+    huvud = openai_live_11.LIVE11_HUVUD
+    assert "ingen fråga om det var något mer" in huvud and "svara med några få ord" in huvud
+    assert "följdfråga" in huvud
+    for ord_ in ("tonhöjd", "tempo", "röstläge", "en eller två korta meningar", "granne"):
+        assert ord_ not in huvud.lower()
