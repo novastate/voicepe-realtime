@@ -110,6 +110,8 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
         if os.environ.get("LIVE11_UPPFOLJNING", "1") != "0" and not getattr(service, "sover", False):
             if service.avsked():
                 logger.info("📈 live11 uppföljning: inget fönster efter ett avsked")
+            elif not service.ville_prata():
+                logger.info("📈 live11 uppföljning: inget fönster, ingen hade sagt något sedan förra")
             else:
                 phase_emitter.note_follow_up_requested()
         if orig is not None:

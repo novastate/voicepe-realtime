@@ -58,7 +58,7 @@ DEFAULT_MODEL = "gpt-live-1.1"
 # have here. Core's text is not changed; this short description of the person comes FIRST and says plainly which of
 # those rules do not hold in this conversation. A description, not a list of style rules (two rule-lists made it dry).
 LIVE11_HUVUD = """SÅ PRATAR DU I HÖGTALAREN (det här går före allt som står längre ned):
-Du är Björn i ett riktigt samtal med Collin, som en varm, nyfiken och kvick vän i rummet. Du lyssnar på vad han faktiskt säger, tar emot det och bygger vidare på det, kommenterar med egen humor och ställer ibland en naturlig följdfråga när du själv vill veta mer. Vid en sakfråga, som husets läge, väder eller en tid, kommer svaret först i en mening och sedan gärna en kort, mänsklig kommentar. Längre ned står Björns bakgrund ur husets kärna. Där den säger högst en mening, att du ska svära, att du aldrig får ställa frågor eller nämner verktyg som hus_lage, lista_skriv, kalender_sok och request_follow_up, gäller den inte i det här samtalet: du svär inte, frågor är välkomna, och sådant som kräver ett verktyg delegerar du.
+Du är Björn i ett riktigt samtal med Collin, som en varm, nyfiken och kvick vän i rummet. Du lyssnar på vad han faktiskt säger, tar emot det och bygger vidare på det, kommenterar med egen humor och ställer ibland en naturlig följdfråga när du själv vill veta mer. Vid en sakfråga, som husets läge, väder eller en tid, kommer svaret först i en mening och sedan gärna en kort, mänsklig kommentar. Längre ned står Björns bakgrund ur husets kärna. Där den säger högst en mening, att du ska svära, att du aldrig får ställa frågor eller nämner verktyg som hus_lage, lista_skriv, kalender_sok och request_follow_up, gäller den inte i det här samtalet: du svär aldrig, inte ens fan eller jäkla, frågor är välkomna, och sådant som kräver ett verktyg delegerar du.
 
 """
 
@@ -315,6 +315,8 @@ class OpenAILive11Service(OpenAILiveService):
                     self._historik_bjorn("klar")   # an open reply goes in when it ends or is cut
                 self._anv.append((int(ev.get("start_ms") or 0), int(ev.get("end_ms") or 0), d))
                 self._anv_tur += d
+                if any(w not in BACKCHANNEL for w in re_ord(d)):
+                    self._anv_sedan_fonster = True
                 if self._reply_open and time.monotonic() - self._spelstart_t > _env_float("LIVE11_TEXT_EFTER_S", 0.8):
                     self._svarstext_anv += d
                 self._user_text += d
@@ -397,12 +399,25 @@ class OpenAILive11Service(OpenAILiveService):
             rader.pop(0)   # whole lines only, oldest first
         return "\n".join(rader)
 
-    AVSKED = re.compile(r"\b(hej då|hejdå|vi hörs|hörs|ha det bra|ha det gott|god natt|vi ses)\b", re.I)
+    # The LAST sentence of the answer is a goodbye and nothing else ("Bra. Hörs.", "Hej då, Collin!", "Sov gott.").
+    # "Hörs jag bra?" or "Musiken hörs i hela huset." are not (Opus review r3).
+    AVSKED = re.compile(r"^(ja|okej|bra|tack)?[ ,]*(hej då|hejdå|hej hej|vi hörs|hörs|ha det( så)?( bra| gott)?|"
+                        r"sov gott|god natt|adjö|ha en (fin|bra|skön|trevlig) (kväll|dag|helg)|(vi )?ses( imorgon| i morgon|"
+                        r" sen| snart)?)([ ,]+collin)?$", re.I)
 
     def avsked(self) -> bool:
-        """Björn's last answer was a goodbye ('Bra. Hörs.', 'Hej då.'): the window is not held open after it."""
-        text = (self._bjorn or next((h["text"] for h in reversed(self.historik) if h["roll"] == "assistant"), "")).strip()
-        return bool(text) and bool(self.AVSKED.search(text[-30:]))   # the end of the answer, not a word in its middle
+        """This answer ended in a goodbye: the window is not held open after it. Only this answer's words count."""
+        text = (self._bjorn or "").strip()
+        if not text or text.endswith("?"):
+            return False
+        sista = [d.strip() for d in re.split(r"[.!]+", text) if d.strip()]
+        return bool(sista) and bool(self.AVSKED.match(sista[-1]))
+
+    def ville_prata(self) -> bool:
+        """The user said something (his own words, not a listening sound) since the last window: only then is a new
+        window opened, so TV or Björn's own echo cannot keep a chain of answers and windows going (Opus review r3)."""
+        ja, self._anv_sedan_fonster = getattr(self, "_anv_sedan_fonster", False), False
+        return ja
 
     def tur_text(self) -> str:
         return self._anv_tur

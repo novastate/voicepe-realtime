@@ -803,7 +803,7 @@ async def test_sessionens_id_och_serverns_rost_loggas(caplog):
 def test_policyn_forbjuder_svordomar_och_blandade_uppgifter():
     pol = openai_live_11.LIVE11_POLICY
     huvud = openai_live_11.LIVE11_HUVUD
-    assert "du svär inte" in huvud and "blanda inte ihop" in pol
+    assert "du svär aldrig" in huvud and "blanda inte ihop" in pol
     assert "går före allt" in huvud and "frågor är välkomna" in huvud
     # Two trials made the voice monotonous/dry: no rules about pitch, tempo or register, no long rule lists.
     for ord_ in ("tonhöjd", "tempo", "röstläge"):
@@ -836,13 +836,31 @@ async def test_varje_fardigt_svar_ber_om_uppfoljningsfonstret():
     fas = _Fas()
     koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None), fas, SimpleNamespace(sedan_svar=lambda: 99.0))
     s._bjorn = "Elva grader och mulet, perfekt promenadväder om man gillar grått."
+    s._anv_sedan_fonster = True
     await s._on_turn_complete()
     assert fas.onskat == 1 and klara == [1]
-    s._bjorn = "Bra. Hörs."
+    s._bjorn = "Det låter bra."   # nobody said anything since the last window (TV, echo): no new one
     await s._on_turn_complete()
-    assert fas.onskat == 1 and klara == [1, 1]   # a goodbye: no window, the turn still completes
-    s._bjorn = "Hej då, Collin!"
-    assert s.avsked()
+    assert fas.onskat == 1
+    s._bjorn, s._anv_sedan_fonster = "Bra. Hörs.", True
+    await s._on_turn_complete()
+    assert fas.onskat == 1 and klara == [1, 1, 1]   # a goodbye: no window, the turn still completes
+    s.sover = True
+    s._bjorn, s._anv_sedan_fonster = "Tolv grader.", True
+    await s._on_turn_complete()
+    assert fas.onskat == 1   # asleep: no window
+
+
+def test_avsked_bara_nar_sista_meningen_ar_ett_avsked():
+    s = _service("ws://x")
+    for t in ("Bra. Hörs.", "Hej då, Collin!", "Sov gott.", "Ha det.", "Ha en fin kväll.", "Ses imorgon.", "Hej hej.",
+              "Okej, vi hörs.", "Adjö."):
+        s._bjorn = t
+        assert s.avsked(), t
+    for t in ("Kan du höra mig nu, hörs jag bra?", "Testar. Hörs det?", "Det hörs inte så bra härifrån.",
+              "Musiken hörs i hela huset nu.", "Den går i kväll, vi ses inte förrän elva.", "Tolv grader och sol.", ""):
+        s._bjorn = t
+        assert not s.avsked(), t
 
 
 @pytest.mark.asyncio
@@ -860,6 +878,7 @@ async def test_fonstret_begars_nar_svaret_tar_slut_i_en_riktig_session(monkeypat
         fas = _Fas()
         koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None), fas, SimpleNamespace(sedan_svar=lambda: 99.0))
         await s.vakna()
+        await fake.send(type="session.input_transcript.delta", delta="hur varmt är det", start_ms=0, end_ms=1)
         await fake.send(type="session.output_transcript.delta", delta="Det är tolv grader.", start_ms=1, end_ms=2)
         await fake.send(type="session.output_audio.delta", delta=_ljud())
         assert await _vant(lambda: fas.onskat == 1, 2.0)
@@ -874,7 +893,7 @@ def test_av_med_flaggan_ber_inget_fonster(monkeypatch):
     s.sover = False
     fas = _Fas()
     koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None), fas, SimpleNamespace(sedan_svar=lambda: 99.0))
-    s._bjorn = "Tolv grader."
+    s._bjorn, s._anv_sedan_fonster = "Tolv grader.", True
     asyncio.run(s._on_turn_complete())
     assert fas.onskat == 0
 
