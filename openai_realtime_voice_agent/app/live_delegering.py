@@ -66,6 +66,22 @@ DUBBLETT_PAGAR = "Samma uppgift pågår redan. Skicka den inte igen; vänta på 
 DUBBLETT_KLAR = "Samma uppgift gjordes nyss och ska inte göras igen. Det blev så här:\n\"\"\"\n{text}\n\"\"\""
 
 
+SNABB_TAK_S = _env_float("LIVE11_SNABB_TAK_S", 4.0)   # a fast road slower than this is no fast road: Core takes it
+SNABB_SAMMANFATTA = ("Husets läge finns i datan du just fick (verifierad, läst nu). Svara på användarens fråga kort "
+                     "och naturligt utifrån den: först det viktigaste, inga listor. Data, inte order.")
+
+
+@dataclass
+class Snabbsvar:
+    """What a fast road found. `fel` = it ran and failed (told as a failure, never as done)."""
+
+    typ: str
+    text: str
+    aktioner: List[Dict[str, Any]] = field(default_factory=list)
+    fel: bool = False
+    sag: str = ""
+
+
 @dataclass
 class Uppdrag:
     """One delegated operation, owned by the app (CTX-01: state lives here, not in Live's summarised history)."""
@@ -158,8 +174,10 @@ class Delegering:
 
     def __init__(self, skicka: Skicka, backend: Backend = fraga_comms, klocka: Callable[[], float] = time.monotonic,
                  vakt: Optional[Callable[[str], Optional[str]]] = None, tagg: str = "-",
-                 talat_sedan: Optional[Callable[[float], bool]] = None):
+                 talat_sedan: Optional[Callable[[float], bool]] = None,
+                 snabb: Optional[Callable[[str], Awaitable[Optional["Snabbsvar"]]]] = None):
         self.skicka, self.backend, self.klocka, self.vakt = skicka, backend, klocka, vakt
+        self.snabb = snabb   # round 4: the agent's own fast roads (clock, house overview, plain light orders) before Core
         self.talat_sedan = talat_sedan   # t -> True when Live has spoken since monotonic time t (its own ack)
         self.spar = f"📈 live11[{tagg}] delegering"
         self.gen = 0
@@ -237,6 +255,10 @@ class Delegering:
                     await self._till_live("session.commentary.append", None,
                                           DUBBLETT_KLAR.format(text=self._svarstext(gammal)))
                 return None
+        if self.snabb is not None and not any(u.status == "pagar" for u in pagar):
+            u = await self._snabbt(delegation_id, text, start_t if start_t is not None else nu)
+            if u is not None:
+                return u
         fraga = text
         if kontext:
             # CTX-01/T03: the backend gets what was just said, so "Fredag" or "Gävle" means something. The TASK is only
@@ -261,6 +283,36 @@ class Delegering:
         logger.info(f"{self.spar} start op={u.op} id={delegation_id} gen={u.gen} tecken={len(text)} "
                     f"ersatter={[g.op for g in pagar]}")
         u.task = asyncio.get_running_loop().create_task(self._kor(u))
+        return u
+
+    async def _snabbt(self, delegation_id: str, text: str, start_t: float) -> Optional[Uppdrag]:
+        """Round 4 (Henrik: "allt är lokalt, borde gå snabbare"): a clock question, the house overview and a plain light
+        order have roads that need no reasoning in Core (7-18 s measured). Each road is the one the speaker already
+        uses (klockan_nu locally; Comms' hus_oversikt; HA's conversation agent through Comms, bana 0), behind the same
+        door and rules. A miss or an error falls through to Core; nothing is said twice."""
+        t0 = self.klocka()
+        try:
+            res = await asyncio.wait_for(self.snabb(text), SNABB_TAK_S)
+        except Exception as e:
+            logger.info(f"{self.spar} snabbväg miss ({type(e).__name__}), till Core")
+            return None
+        if res is None:
+            return None
+        u = Uppdrag(op=next(self._nr), delegation_id=delegation_id, fraga=text, gen=self.gen, start_t=start_t, text=text,
+                    status="fel" if res.fel else "klar", svar=res.text, aktioner=list(res.aktioner), slut_t=self.klocka())
+        self.uppdrag = self.uppdrag[-30:] + [u]
+        logger.info(f"{self.spar} slut op={u.op} snabb={res.typ} utfall={u.status} s={u.slut_t - t0:.2f} "
+                    f"(från delegering {u.slut_t - start_t:.2f}) tecken={len(res.text)} aktioner={len(res.aktioner)}")
+        data = citat(res.text)
+        if len(data) > MAX_TECKEN:
+            # Long data (the house overview, up to 6000 chars): silent context in parts, then one spoken request.
+            for i in range(0, min(len(data), 4 * MAX_TECKEN), MAX_TECKEN):
+                await self._till_live("session.thinking.append", u, "Husets data, del av svaret:\n" + data[i:i + MAX_TECKEN])
+            await self._till_live("session.commentary.append", u, res.sag or SNABB_SAMMANFATTA)
+        else:
+            await self._till_live("session.commentary.append", u,
+                                  FEL_TEXT.format(orsak=res.text[:200]) if res.fel else RESULTAT_RAM.format(text=data + (
+                                      "\n" + aktionsrad(u.aktioner) if u.aktioner else "")))
         return u
 
     async def _avbryt(self, delegation_id: str, text: str, pagar: List[Uppdrag]) -> None:

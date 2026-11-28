@@ -43,7 +43,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 
-from app.live_delegering import Delegering
+from app.live_delegering import Delegering, Snabbsvar
 from app.providers.local_turns import LocalTurns
 from app.providers.openai_live import IN_RATE, OUT_RATE, OpenAILiveService, _env_float
 
@@ -87,6 +87,12 @@ _SPAR = "📈 live11"
 # Listening sounds (T04). They only RAISE how long Live must have been silent before the app drops its own queue; they
 # never cut and never decide a turn: Live does.
 BACKCHANNEL = frozenset({"mm", "mmm", "mhm", "hm", "hmm", "ja", "jaa", "jo", "aa", "a", "okej", "ok", "precis", "japp"})
+
+
+def _ar_fel(res) -> bool:
+    if isinstance(res, dict):
+        return bool(res.get("error")) or res.get("utfall") in ("fel", "nekad")
+    return False
 
 
 def rost_falt(rost: str):
@@ -189,7 +195,8 @@ class OpenAILive11Service(OpenAILiveService):
         self._turns = None                      # never local turns: Live hears everything
         self.delegering = Delegering(self._send, vakt=lambda t: self.vakt(t) if self.vakt else None,
                                      tagg=getattr(options, "rum", "") or "-",
-                                     talat_sedan=lambda t: self._spelstart_t > t)   # a reply BEGAN after t
+                                     talat_sedan=lambda t: self._spelstart_t > t,   # a reply BEGAN after t
+                                     snabb=self._snabbvag if os.environ.get("LIVE11_SNABBVAG", "1") != "0" else None)
         self.historik: List[Dict[str, str]] = []   # CTX-01: [{"roll", "text", "status"}], newest last
         self._anv: List[tuple] = []             # (start_ms, end_ms, text) user transcript not yet given to a delegation
         self._svarstext_anv = ""                # user words heard after this reply's first sound (interruption evidence)
@@ -418,6 +425,67 @@ class OpenAILive11Service(OpenAILiveService):
         window opened, so TV or Björn's own echo cannot keep a chain of answers and windows going (Opus review r3)."""
         ja, self._anv_sedan_fonster = getattr(self, "_anv_sedan_fonster", False), False
         return ja
+
+    # --- round 4: fast roads before Core ------------------------------------------------------------------------------
+
+    HUSFRAGA = re.compile(r"(hur (ser det ut|är läget|är det) (i huset|hemma|här hemma|i hemmet)|läget (i huset|hemma)|"
+                          r"husets läge|vad är (tänt|på) (i huset|hemma)|vilka lampor (är|lyser)|är (något|nåt|det något) "
+                          r"(tänt|på)|hur varmt är det (inne|i huset|hemma)|temperatur(en)? (inne|i huset|hemma))", re.I)
+    VADERFRAGA = re.compile(r"\b(väder|vädret|regna|regn|snöa|snö|grader ute|hur kallt|hur varmt|prognos)\b", re.I)
+
+    async def _snabbvag(self, text: str) -> Optional[Snabbsvar]:
+        """None = no fast road for this text (Core takes it). Read-only roads and plain light orders only."""
+        from app import bana0, klockan
+        t = (text or "").strip()
+        if not t:
+            return None
+        if klockan.ar_klockfraga(t):
+            k = klockan.klockan_nu()
+            return Snabbsvar("klocka", f"Klockan är {k['tid']}, {k['veckodag']} {k['datum']} (svensk tid).")
+        if self.HUSFRAGA.search(t) and not bana0.komplett_kommando(t):
+            res = await self.kor_verktyg("hus_oversikt", {}, 3.5)
+            if res is None or _ar_fel(res):
+                return None   # Core takes it, as before
+            return Snabbsvar("hus", res if isinstance(res, str) else json.dumps(res, ensure_ascii=False))
+        if bana0.komplett_kommando(t) and not klockan.ar_klockfraga(t):
+            svar = await bana0.prova(t, 2.5)   # HA's conversation agent through Comms: bana 0's road, its rules
+            if svar is None:
+                return None
+            fel = bool(getattr(svar, "fel", False))
+            return Snabbsvar("ljus", f"Home Assistant svarade: {svar}", fel=fel,
+                             aktioner=[{"tool": "ha_conversation", "utfall": "fel" if fel else "ok"}])
+        if self.VADERFRAGA.search(t) and bana0.ar_fraga(t + ("" if t.endswith("?") else "?")):
+            svar = await bana0.prova(t, 2.5)
+            if svar is not None and getattr(svar, "tala", False) and not getattr(svar, "fel", False):
+                return Snabbsvar("vader", f"Home Assistant (väderprognosen): {svar}")
+        return None
+
+    async def kor_verktyg(self, namn: str, args: Dict[str, Any], timeout: float):
+        """Run one of the speaker's registered tools (Comms door, HA, own) through its normal guarded wrapper, and
+        return its result, or None (not registered, timed out). The result never goes to Live as a function output:
+        client delegation has none; the caller tells it as data."""
+        from pipecat.services.llm_service import FunctionCallParams
+        nyckel = next((k for k in getattr(self, "_functions", {}) if k and (k == namn or k.rsplit("__", 1)[-1] == namn)), None)
+        if nyckel is None:
+            logger.info(f"{self._spar} snabbväg: {namn} finns inte här")
+            return None
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+
+        async def tillbaka(result, *a, **k):
+            if not fut.done():
+                fut.set_result(result)
+
+        self._snabb_nr = getattr(self, "_snabb_nr", 0) + 1
+        params = FunctionCallParams(function_name=nyckel, tool_call_id=f"live11_snabb_{self._snabb_nr}", arguments=args,
+                                    llm=self, context=None, result_callback=tillbaka)
+        task = loop.create_task(self._functions[nyckel].handler(params))
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), timeout)
+        except asyncio.TimeoutError:
+            task.cancel()
+            logger.info(f"{self._spar} snabbväg: {namn} tog över {timeout:g} s")
+            return None
 
     def tur_text(self) -> str:
         return self._anv_tur

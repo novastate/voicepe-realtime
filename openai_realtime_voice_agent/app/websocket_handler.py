@@ -99,6 +99,7 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     service.svarar = lambda: phase_emitter.phase == "replying"
     service.on_motor_avbrott = _motor_avbrott
     service.vakt = _vakt
+    service.early_ack = None   # round 4: Live says its own acknowledgement, never a cached clip in another engine's voice
 
     # Round 3 (Henrik 2026-11-28: "jag pratar in på svaret och inget händer"): Gemini asks for the follow-up window with
     # its request_follow_up tool; 1.1 has no tools, so the device got no window after any answer (0 'request_follow_up

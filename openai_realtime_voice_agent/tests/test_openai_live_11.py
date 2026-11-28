@@ -965,3 +965,112 @@ def test_telemetrin_innehaller_inga_ord():
     m = openai_live_11.Matning()
     m.svarstid += [0.5, 0.7, 0.9]
     assert "p50=700ms" in m.rad()
+
+
+# --- round 4: fast roads before Core ---------------------------------------------------------------------------------
+
+async def _deleg(fake, s, text, did="del_s"):
+    await fake.send(type="session.input_transcript.delta", delta=text, start_ms=10, end_ms=900)
+    await fake.send(type="session.delegation.created", event_id="e", offset_ms=1000,
+                    delegation={"id": did, "target": "client", "type": "delegation"})
+
+
+@pytest.mark.asyncio
+async def test_klockan_svaras_lokalt_utan_core():
+    """Trial 13:44: 'Vad är klockan' took 5.0 s through Core. Now the agent's own clock, nothing leaves."""
+    fake = FakeLive()
+    server, url = await _server(fake)
+    async with server:
+        be = FakeBackend()
+        s = _service(url, be)
+        await s.vakna()
+        await _deleg(fake, s, "vad är klockan")
+        assert await _vant(lambda: fake.of("session.commentary.append"))
+        assert be.fragor == []
+        assert "Klockan är" in fake.of("session.commentary.append")[0]["content"]
+        assert s.delegering.uppdrag[-1].status == "klar"
+        await s.sova("klar")
+
+
+@pytest.mark.asyncio
+async def test_husets_lage_via_hus_oversikt_och_lang_data_som_tyst_kontext():
+    fake = FakeLive()
+    server, url = await _server(fake)
+    async with server:
+        be = FakeBackend()
+        s = _service(url, be)
+        anrop = []
+
+        async def hus_oversikt(params):
+            anrop.append(params.arguments)
+            await params.result_callback({"rum": {"kontoret": {"lampor": ["taklampa på"], "temp": 21.5}}, "fyll": "x" * 3000})
+
+        s.register_function("comms__hus_oversikt", hus_oversikt)
+        await s.vakna()
+        await _deleg(fake, s, "hur ser det ut i huset")
+        assert await _vant(lambda: fake.of("session.commentary.append"))
+        assert be.fragor == [] and anrop == [{}]
+        tankar = fake.of("session.thinking.append")
+        assert len(tankar) >= 2 and all(t["delegation_id"] == "del_s" for t in tankar)
+        assert "kontoret" in tankar[0]["content"]
+        assert fake.of("session.commentary.append")[0]["content"].startswith("Husets läge finns i datan")
+        await s.sova("klar")
+
+
+@pytest.mark.asyncio
+async def test_en_lampa_via_bana0_och_ett_misslyckande_sags_som_fel(monkeypatch):
+    from app import bana0
+    svar = bana0.Svar("Släckt i kontoret.")
+
+    async def prova(text, timeout):
+        return svar
+
+    monkeypatch.setattr(bana0, "prova", prova)
+    fake = FakeLive()
+    server, url = await _server(fake)
+    async with server:
+        be = FakeBackend()
+        s = _service(url, be)
+        await s.vakna()
+        await _deleg(fake, s, "släck i kontoret")
+        assert await _vant(lambda: fake.of("session.commentary.append"))
+        c = fake.of("session.commentary.append")[0]["content"]
+        assert be.fragor == [] and "Släckt i kontoret." in c and "lyckades" in c
+        svar.fel = True
+        await _deleg(fake, s, "släck i köket", did="del_t")
+        assert await _vant(lambda: len(fake.of("session.commentary.append")) == 2)
+        assert "påstå inte att något är gjort" in fake.of("session.commentary.append")[1]["content"]
+        await s.sova("klar")
+
+
+@pytest.mark.asyncio
+async def test_miss_pa_snabbvagen_gar_till_core(monkeypatch):
+    from app import bana0
+
+    async def prova(text, timeout):
+        return None   # HA did not handle it
+
+    monkeypatch.setattr(bana0, "prova", prova)
+    fake = FakeLive()
+    server, url = await _server(fake)
+    async with server:
+        be = FakeBackend()
+        s = _service(url, be)
+        await s.vakna()
+        await _deleg(fake, s, "tänd i gästrummet")
+        assert await _vant(lambda: be.fragor == ["tänd i gästrummet"])
+        await _deleg(fake, s, "hur ser det ut i huset", did="del_u")   # no hus_oversikt registered: Core
+        assert await _vant(lambda: len(be.fragor) == 2)
+        await s.sova("klar")
+
+
+def test_las_larm_och_garage_tar_aldrig_snabbvagen():
+    """Only plain light orders go to HA directly; everything else (locks, alarm, garage) stays Core's, with its rules."""
+    from app import bana0
+    for t in ("lås upp ytterdörren", "larma av huset", "öppna garaget", "stäng garageporten"):
+        assert not bana0.komplett_kommando(t), t
+
+
+def test_snabbvagen_kan_stangas_av(monkeypatch):
+    monkeypatch.setenv("LIVE11_SNABBVAG", "0")
+    assert _service("ws://x").delegering.snabb is None
