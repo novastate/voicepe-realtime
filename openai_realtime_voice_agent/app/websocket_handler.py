@@ -99,6 +99,11 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     service.svarar = lambda: phase_emitter.phase == "replying"
     service.on_motor_avbrott = _motor_avbrott
     service.vakt = _vakt
+    async def _lyssna_igen() -> None:
+        if phase_emitter.phase == "thinking":
+            await phase_emitter._emit("listening")
+
+    service.on_inget_svar = _lyssna_igen
     service.early_ack = None   # round 4: Live says its own acknowledgement, never a cached clip in another engine's voice
 
     # Round 3 (Henrik 2026-11-28: "jag pratar in på svaret och inget händer"): Gemini asks for the follow-up window with

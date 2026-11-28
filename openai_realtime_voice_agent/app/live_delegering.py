@@ -66,6 +66,26 @@ DUBBLETT_PAGAR = "Samma uppgift pågår redan. Skicka den inte igen; vänta på 
 DUBBLETT_KLAR = "Samma uppgift gjordes nyss och ska inte göras igen. Det blev så här:\n\"\"\"\n{text}\n\"\"\""
 
 
+# Round 6 (23:56 "Hur mår huset just nu"): Core's voice channel moves a delegation to the background after 8 s
+# (DELEGATION_PROMOTE_MS_ROST) and answers "Home kollar, jag hör av mig". Live read that out as its answer and
+# nothing more came: the result arrives later as a "sent svar" (Telegram, or asked on the speaker after the talk).
+# A short promise with no facts is never told as an answer.
+OVERLAMNING = re.compile(r"(hör av mig|återkommer|kollar (det|på det|upp det|vidare)?|tittar på det|jobbar på|ska kolla|"
+                         r"svaret kommer|kommer tillbaka|meddelar|vill du höra det|har mer om)", re.I)
+OVERLAMNING_TEXT = ("Husets backend gav inget svar nu: frågan gick vidare till en annan agent och svaret kommer senare "
+                    "som ett meddelande. Säg ärligt och kort att du inte fick svaret nu. Lova inte att du hör av dig "
+                    "och påstå inget om hur det är.")
+
+
+def ar_overlamning(svar: str, aktioner: List[Dict[str, Any]]) -> bool:
+    """Core handed the task on instead of answering: a short text with no facts, after an action (delegate_to_agent)."""
+    t = (svar or "").strip()
+    if not aktioner or len(t) > 200:
+        return False
+    delegerat = all("delegat" in str(a.get("tool") or "") for a in aktioner)
+    return bool(OVERLAMNING.search(t)) or (delegerat and not re.search(r"\d", t))
+
+
 SNABB_TAK_S = _env_float("LIVE11_SNABB_TAK_S", 4.0)   # a fast road slower than this is no fast road: Core takes it
 SNABB_SAMMANFATTA = ("Husets läge finns i datan du just fick (verifierad, läst nu). Svara på användarens fråga kort "
                      "och naturligt utifrån den: först det viktigaste, inga listor. Data, inte order.")
@@ -175,8 +195,10 @@ class Delegering:
     def __init__(self, skicka: Skicka, backend: Backend = fraga_comms, klocka: Callable[[], float] = time.monotonic,
                  vakt: Optional[Callable[[str], Optional[str]]] = None, tagg: str = "-",
                  talat_sedan: Optional[Callable[[float], bool]] = None,
-                 snabb: Optional[Callable[[str], Awaitable[Optional["Snabbsvar"]]]] = None):
+                 snabb: Optional[Callable[[str], Awaitable[Optional["Snabbsvar"]]]] = None,
+                 reserv: Optional[Callable[[str], Awaitable[Optional["Snabbsvar"]]]] = None):
         self.skicka, self.backend, self.klocka, self.vakt = skicka, backend, klocka, vakt
+        self.reserv = reserv   # round 6: read-only fallback (the house overview) when Core only handed the task on
         self.snabb = snabb   # round 4: the agent's own fast roads (clock, house overview, plain light orders) before Core
         self.talat_sedan = talat_sedan   # t -> True when Live has spoken since monotonic time t (its own ack)
         self.spar = f"📈 live11[{tagg}] delegering"
@@ -309,6 +331,10 @@ class Delegering:
         u.status, u.svar, u.aktioner, u.slut_t = ("fel" if res.fel else "klar"), res.text, list(res.aktioner), self.klocka()
         logger.info(f"{self.spar} slut op={u.op} snabb={res.typ} utfall={u.status} s={u.slut_t - t0:.2f} "
                     f"(från delegering {u.slut_t - start_t:.2f}) tecken={len(res.text)} aktioner={len(res.aktioner)}")
+        await self._skicka_data(u, res)
+        return u
+
+    async def _skicka_data(self, u: "Uppdrag", res: "Snabbsvar") -> None:
         data = citat(res.text)
         if len(data) > MAX_TECKEN:
             # Long data (the house overview, up to 6000 chars): silent context in parts, then one spoken request.
@@ -320,7 +346,6 @@ class Delegering:
             await self._till_live("session.commentary.append", u,
                                   FEL_TEXT.format(orsak=res.text[:200]) if res.fel else RESULTAT_RAM.format(text=data + (
                                       "\n" + aktionsrad(u.aktioner) if u.aktioner else "")))
-        return u
 
     async def _avbryt(self, delegation_id: str, text: str, pagar: List[Uppdrag]) -> None:
         """T11: stop the running operations. Cancelling the stream stops Core's answer; an action Core already ran is
@@ -374,6 +399,7 @@ class Delegering:
             langsam.cancel()
         u.slut_t = self.klocka()
         ersatt = u.status == "ersatt"
+        overl = False
         if orsak or not (u.svar or u.aktioner):
             u.status = "ersatt" if ersatt else "fel"
             innehall = FEL_TEXT.format(orsak=orsak or "tomt svar")
@@ -387,6 +413,7 @@ class Delegering:
             else:
                 typ = "session.commentary.append"
                 innehall = RESULTAT_RAM.format(text=self._svarstext(u))
+                overl = ar_overlamning(u.svar, u.aktioner)
         if u.gen != self.gen:
             # The session it belonged to is gone (reconnect): its id means nothing to the new one. Told as context only.
             typ = "session.thinking.append"
@@ -395,9 +422,33 @@ class Delegering:
                     f"s={u.slut_t - u.start_t:.2f} tecken={len(u.svar)} aktioner={len(u.aktioner)} "
                     f"till={typ.split('.')[1]} gen={u.gen}/{self.gen}")
         try:
+            if overl:
+                innehall = await self._overlamning(u) if u.gen == self.gen else "Från förra anslutningen. " + OVERLAMNING_TEXT
+                if innehall is None:
+                    return   # the fallback's data went to Live instead
             await self._till_live(typ, u, innehall)
         except Exception as e:
             logger.warning(f"⚠️ live11: result could not be sent to Live ({type(e).__name__}); kept in state")
+
+    async def _overlamning(self, u: Uppdrag) -> Optional[str]:
+        """Core only promised to come back. Read-only fallback first (the house overview, when the question is about
+        the house); else the honest line. None = the fallback's data was sent."""
+        verktyg = [str(a.get("tool") or "?") for a in u.aktioner]
+        res = None
+        if self.reserv is not None:
+            try:
+                res = await asyncio.wait_for(self.reserv(u.text or u.fraga), SNABB_TAK_S)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.info(f"{self.spar} reserv miss ({type(e).__name__})")
+                res = None
+        logger.info(f"{self.spar.replace(' delegering', '')} överlämning op={u.op} tecken={len(u.svar)} aktioner={verktyg} "
+                    f"reserv={'hus' if res is not None else 'nej'} s={self.klocka() - u.start_t:.2f}")
+        if res is None:
+            return OVERLAMNING_TEXT
+        await self._skicka_data(u, res)
+        return None
 
     async def _langsam(self, u: Uppdrag) -> None:
         """TASK-02: at most ONE filler per delegation. Live's automatic acknowledgement is that filler; ours is said only

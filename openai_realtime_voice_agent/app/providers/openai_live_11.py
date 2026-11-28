@@ -31,7 +31,7 @@ import os
 import re
 import statistics
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from pipecat.frames.frames import (
     InputAudioRawFrame,
@@ -229,6 +229,7 @@ class OpenAILive11Service(OpenAILiveService):
     PREBUF_ENV, PREBUF_DEFAULT = "LIVE11_PREBUF_S", 0.3   # AUDIO-03: a short queue is one that can be interrupted
     PREBUF_MAX_ENV, PREBUF_MAX_DEFAULT = "LIVE11_PREBUF_MAX_S", 2.0   # Live sends at 1.00x: a 1.5 s hold takes 1.5 s
     _fas_vad: Optional[LocalTurns] = None
+    on_inget_svar: Optional[Callable[[], Awaitable[None]]] = None   # set by koppla_live11: phase back to listening
     slapp_ljud = None        # set by the handler: False = nobody woke him and no reply is recent -> silence is sent
     svarar = None            # set by the handler: True while his reply is playing
     on_motor_avbrott = None  # set by the handler: called when the app dropped the old reply's audio
@@ -242,7 +243,8 @@ class OpenAILive11Service(OpenAILiveService):
         self.delegering = Delegering(self._send, vakt=lambda t: self.vakt(t) if self.vakt else None,
                                      tagg=getattr(options, "rum", "") or "-",
                                      talat_sedan=lambda t: self._spelstart_t > t,   # a reply BEGAN after t
-                                     snabb=self._snabbvag if os.environ.get("LIVE11_SNABBVAG", "1") != "0" else None)
+                                     snabb=self._snabbvag if os.environ.get("LIVE11_SNABBVAG", "1") != "0" else None,
+                                     reserv=self._husreserv if os.environ.get("LIVE11_SNABBVAG", "1") != "0" else None)
         self.historik: List[Dict[str, str]] = []   # CTX-01: [{"roll", "text", "status"}], newest last
         self._anv: List[tuple] = []             # (start_ms, end_ms, text) user transcript not yet given to a delegation
         self._svarstext_anv = ""                # user words heard after this reply's first sound (interruption evidence)
@@ -353,6 +355,7 @@ class OpenAILive11Service(OpenAILiveService):
             await self._slapp_fore_start()
             self._starta_fyllning()
         elif typ == "session.output_audio.delta":
+            self._senast_ut_t = time.monotonic()
             await self._audio_out(base64.b64decode(ev.get("delta") or ""))
         elif typ == "session.output_transcript.delta":
             d = ev.get("delta") or ""
@@ -478,14 +481,29 @@ class OpenAILive11Service(OpenAILiveService):
     def ville_prata(self) -> bool:
         """The user said something (his own words, not a listening sound) since the last window: only then is a new
         window opened, so TV or Björn's own echo cannot keep a chain of answers and windows going (Opus review r3)."""
-        ja, self._anv_sedan_fonster = getattr(self, "_anv_sedan_fonster", False), False
+        ja = getattr(self, "_anv_sedan_fonster", False)
+        if ja and self.delegering.pagaende():
+            # Round 6 (23:56): Live's own "jag kollar" consumed the flag, so the real answer after the delegation got no
+            # window. While a task runs the flag is kept for the answer that carries its result.
+            return True
+        self._anv_sedan_fonster = False
         return ja
 
     # --- round 4: fast roads before Core ------------------------------------------------------------------------------
 
-    HUSFRAGA = re.compile(r"(hur (ser det ut|är läget|är det) (i huset|hemma|här hemma|i hemmet)|läget (i huset|hemma)|"
-                          r"husets läge|vad är (tänt|på) (i huset|hemma)|vilka lampor (är|lyser)|är (något|nåt|det något) "
-                          r"(tänt|på)|hur varmt är det (inne|i huset|hemma)|temperatur(en)? (inne|i huset|hemma))", re.I)
+    # Round 6 (23:56 "Hur mår huset just nu" missed and went through Core's home agent: 14 s and a deferral): how
+    # people actually ask for the house's state. A status question only; an order is never one (HUS_ORDER).
+    HUSFRAGA = re.compile(
+        r"(\b(hur|vad) (mår|är det med|är läget (i|med)|ser det ut (i|med)|har vi det (i|med)?) ?(huset|hemmet|hemma|här hemma)"
+        r"|\bhur (ser det ut|är läget|är det|har vi det|står det till) (i huset|hemma|här hemma|i hemmet|där hemma)"
+        r"|\b(husets|hemmets) (läge|status)|\b(läget|status(en)?) (i huset|hemma|på huset|i hemmet|här hemma)"
+        r"|^(läget|status|husläget|husstatus|hur är läget)( just nu| nu)?\W*$"
+        r"|\bär allt (okej|ok|lugnt|bra|i ordning|som det ska)\b(?! med| om| för)"
+        r"|\bär det (okej|ok|lugnt|bra|i ordning|som det ska) (hemma|i huset|här hemma)\b"
+        r"|\bär (något|nåt|det något|det nåt) (öppet|på|tänt|igång|fel)\b|\bvad är (tänt|på|öppet|igång)\b"
+        r"|\bvilka lampor (är|lyser)|\b(har|lämnade) (jag|vi) (lämnat )?(något|nåt) (på|tänt|öppet)"
+        r"|\bhur varmt är det (inne|i huset|hemma)|\btemperatur(en)? (inne|i huset|hemma))", re.I)
+    HUS_ORDER = re.compile(r"\b(tänd|släck|stäng|öppna|sätt|slå|starta|stoppa|spela|höj|sänk|dimma|aktivera)\b", re.I)
     # Any word that CONTAINS a lock/alarm/garage/gate/door stem ("kodlåset", "garageporten", "ytterdörren"), or ends
     # in port ("portarna"): broad on purpose, a miss only means the slower road through Core (Grok r45).
     SKYDDAT = re.compile(r"(lås|larm|garage|grind|dörr|\blas\b|port(en|ar|arna|ens)?\b)", re.I)
@@ -505,14 +523,8 @@ class OpenAILive11Service(OpenAILiveService):
             # Locks, alarm, garage, doors, or more than one thing in the turn ("... och lås upp dörren"): never a fast
             # road, always Core with its rules and the whole sentence (Opus and Grok r45).
             return None
-        if self.HUSFRAGA.search(t) and not bana0.komplett_kommando(t):
-            res = await self.kor_verktyg("hus_oversikt", {}, 3.5)
-            data = res if isinstance(res, str) else json.dumps(res, ensure_ascii=False) if res is not None else ""
-            if res is None or _ar_fel(res) or not ('"rum"' in data or "fetched_at" in data):
-                # A guard's refusal ({"result": "..."}) or an error is no house data: Core takes it, as before.
-                logger.info(f"{self._spar} snabbväg hus: inget husdata ({len(data)} tecken), till Core")
-                return None
-            return Snabbsvar("hus", data)
+        if self.HUSFRAGA.search(t) and not self.HUS_ORDER.search(t) and not bana0.komplett_kommando(t):
+            return await self._hus_oversikt()
         if bana0.komplett_kommando(t) and not klockan.ar_klockfraga(t):
             t0 = time.monotonic()
             try:   # inside the fast road's own cap: a cut here is never handed on to Core as a second order
@@ -534,6 +546,26 @@ class OpenAILive11Service(OpenAILiveService):
             if svar is not None and getattr(svar, "tala", False) and not getattr(svar, "fel", False):
                 return Snabbsvar("vader", f"Home Assistant (väderprognosen): {svar}")
         return None
+
+    async def _hus_oversikt(self) -> Optional[Snabbsvar]:
+        res = await self.kor_verktyg("hus_oversikt", {}, 3.5)
+        data = res if isinstance(res, str) else json.dumps(res, ensure_ascii=False) if res is not None else ""
+        if res is None or _ar_fel(res) or not ('"rum"' in data or "fetched_at" in data):
+            # A guard's refusal ({"result": "..."}) or an error is no house data: Core takes it, as before.
+            logger.info(f"{self._spar} snabbväg hus: inget husdata ({len(data)} tecken), till Core")
+            return None
+        return Snabbsvar("hus", data)
+
+    HUSORD = re.compile(r"\b(hus|huset|hem|hemma|hemmet|lampor|lampa|lamporna|tänt|läget|status|temperatur|varmt|öppet)\b",
+                        re.I)
+
+    async def _husreserv(self, text: str) -> Optional[Snabbsvar]:
+        """Round 6: Core only handed the question on ("Home kollar, jag hör av mig"). When the question is about the
+        house and is no order, the read-only house overview answers it now. Anything else: None (told honestly)."""
+        t = (text or "").strip()
+        if not self.HUSORD.search(t) or self.HUS_ORDER.search(t) or self.FLERA.search(t):
+            return None
+        return await self._hus_oversikt()
 
     async def kor_verktyg(self, namn: str, args: Dict[str, Any], timeout: float):
         """Run one of the speaker's registered tools (Comms door, HA, own) through its normal guarded wrapper, and
@@ -834,6 +866,27 @@ class OpenAILive11Service(OpenAILiveService):
                 self._fas_talar = False
                 self._tider_start()
                 await self.push_frame(UserStoppedSpeakingFrame())
+                gammal = getattr(self, "_tyst_tur_task", None)
+                if gammal is not None and not gammal.done():
+                    gammal.cancel()
+                self._tyst_tur_task = asyncio.get_running_loop().create_task(self._ingen_reaktion(self._tal_slut_t))
+
+    async def _ingen_reaktion(self, slut_t: float) -> None:
+        """Round 6 (23:56:38-46): the local detector heard speech that Live did not answer (no transcript, no reply).
+        The device sat in "thinking" until the 8 s watchdog forced idle. Live decides what to answer; when it is
+        silent the device goes back to "listening" instead, after LIVE11_INGET_SVAR_S."""
+        try:
+            await asyncio.sleep(_env_float("LIVE11_INGET_SVAR_S", 2.5))
+        except asyncio.CancelledError:
+            return
+        if (self._reply_open or self._fas_talar or self.delegering.pagaende()
+                or getattr(self, "_senast_ut_t", 0.0) > slut_t or self.on_inget_svar is None):
+            return
+        logger.info(f"{self._spar} ingen reaktion från Live {_env_float('LIVE11_INGET_SVAR_S', 2.5):g} s efter tal: lyssnar igen")
+        try:
+            await self.on_inget_svar()
+        except Exception as e:
+            logger.warning(f"⚠️ live11: listening not restored ({e!r})")
 
     # --- bana 0 and the device's flush: nothing to hold, nothing to drop --------------------------------------------
 

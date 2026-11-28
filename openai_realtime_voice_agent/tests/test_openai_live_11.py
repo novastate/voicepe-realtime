@@ -6,6 +6,7 @@ Nothing here talks to api.openai.com or to Comms. Each test names the requiremen
 import asyncio
 import base64
 import json
+import time
 
 import pytest
 from pipecat.frames.frames import (
@@ -1208,3 +1209,122 @@ def test_fraga_kanns_igen_aven_utan_fragetecken():
         assert openai_live_11.slutar_med_fraga(t), t
     for t in ("Fyra grader och mulet.", "Passa på att andas mellan varven.", ""):
         assert not openai_live_11.slutar_med_fraga(t), t
+
+
+# --- round 6: house status, Core's hand-off, the window after a delegation, a turn Live does not answer ----------------
+
+HUSFRAGOR = ["Hur mår huset just nu", "Hur mår huset?", "hur är det hemma", "Läget?", "Status", "Är allt okej hemma?",
+             "Hur ser det ut hemma", "Är något öppet?", "Är något på?", "Hur är läget i huset", "Vad är tänt hemma",
+             "Är allt lugnt?", "Hur har vi det hemma", "Statusen hemma", "Husets status", "Har jag lämnat något på",
+             "Är det något tänt", "Hur står det till hemma", "Vilka lampor lyser", "hur är läget just nu"]
+INTE_HUSFRAGOR = ["Tänd i köket", "Släck allt", "Sätt på tvn", "Är dörren låst", "Är det kallt ute", "Hur mår du",
+                  "Spela musik", "Stäng av lampan i hallen", "Öppna persiennerna", "Är allt bra med dig",
+                  "Vad är klockan", "Hur varmt blir det i morgon", "Släck allt som är på", "Är det okej om vi pratar sen"]
+
+
+def _ar_husfraga(t):
+    S = openai_live_11.OpenAILive11Service
+    return bool(S.HUSFRAGA.search(t)) and not S.HUS_ORDER.search(t)
+
+
+def test_tjugo_satt_att_fraga_om_huset_tar_snabbvagen():
+    """Round 6: 'Hur mår huset just nu' missed the fast road and took 14 s through Core's home agent."""
+    missar = [t for t in HUSFRAGOR if not _ar_husfraga(t)]
+    assert missar == []
+
+
+def test_order_och_annat_ar_ingen_husfraga():
+    traffar = [t for t in INTE_HUSFRAGOR if _ar_husfraga(t)]
+    assert traffar == []
+
+
+@pytest.mark.asyncio
+async def test_hur_mar_huset_gar_aldrig_till_core():
+    s = _service("ws://x", FakeBackend())
+    sent = []
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+
+    async def hus_oversikt(params):
+        await params.result_callback({"rum": {"kontoret": {"lampor": ["taklampa på"]}}, "fetched_at": "nu"})
+
+    s.register_function("comms__hus_oversikt", hus_oversikt)
+    u = await s.delegering.skapad("d1", "Hur mår huset just nu")
+    assert u is not None and u.status == "klar"
+    assert s.delegering.backend.fragor == []
+
+
+def test_overlamning_kanns_igen():
+    from app.live_delegering import ar_overlamning
+    deleg = [{"tool": "delegate_to_agent", "utfall": "ok"}]
+    assert ar_overlamning("Home kollar, jag hör av mig.", deleg)
+    assert ar_overlamning("Hemma kollar, jag återkommer.", [{"tool": "x", "utfall": "ok"}])
+    assert not ar_overlamning("Home kollar, jag hör av mig.", [])   # no action: an answer, if a poor one
+    assert not ar_overlamning("Kontoret har taklampan tänd och det är 21 grader. Resten är släckt.", deleg)
+    assert not ar_overlamning("Släckt i köket.", [{"tool": "ha_call", "utfall": "ok"}])
+
+
+@pytest.mark.asyncio
+async def test_overlamning_laeses_inte_upp_som_svar(caplog):
+    be = FakeBackend(svar="Home kollar, jag hör av mig.", aktioner=[{"tool": "delegate_to_agent", "utfall": "ok"}])
+    s = _service("ws://x", be)
+    s.delegering.snabb = None
+    sent = []
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+    with caplog.at_level("INFO"):
+        u = await s.delegering.skapad("d1", "Vad har jag för möten i morgon")
+        await u.task
+    svar = [e["content"] for e in sent if e["type"] == "session.commentary.append"]
+    assert len(svar) == 1 and "inget svar nu" in svar[0] and "jag hör av mig" not in svar[0]
+    assert any("överlämning" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_overlamning_om_huset_faller_tillbaka_pa_hus_oversikt():
+    be = FakeBackend(svar="Home kollar, jag hör av mig.", aktioner=[{"tool": "delegate_to_agent", "utfall": "ok"}])
+    s = _service("ws://x", be)
+    s.delegering.snabb = None   # as if the fast road had missed
+
+    async def hus_oversikt(params):
+        await params.result_callback({"rum": {"kontoret": {"lampor": ["taklampa på"]}}, "fetched_at": "nu"})
+
+    s.register_function("comms__hus_oversikt", hus_oversikt)
+    sent = []
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+    u = await s.delegering.skapad("d1", "hur är det med lamporna hemma")
+    await u.task
+    svar = [e["content"] for e in sent if e["type"] == "session.commentary.append"]
+    assert len(svar) == 1 and "kontoret" in svar[0] and "hör av mig" not in svar[0]
+
+
+@pytest.mark.asyncio
+async def test_fonstret_sparas_till_svaret_som_bar_resultatet():
+    """Round 6: Live's own 'jag kollar' used the user's words up, so the real answer got no follow-up window."""
+    be = FakeBackend(hall=True)
+    s = _service("ws://x", be)
+    s._anv_sedan_fonster = True
+    await s.delegering.skapad("d1", "Vad är det på kalendern i morgon?")
+    await asyncio.sleep(0)
+    assert s.ville_prata()        # the acknowledgement while the task runs
+    be.slapp.set()
+    await s.delegering.uppdrag[-1].task
+    assert s.ville_prata()        # the answer with the result still gets its window
+    assert not s.ville_prata()    # and then it is spent
+
+
+@pytest.mark.asyncio
+async def test_tal_som_live_inte_svarar_pa_ger_lyssnar_igen(monkeypatch):
+    """23:56:38: the local detector heard speech, Live said nothing; the device blinked 'thinking' 8 s until the
+    watchdog forced idle. Now it goes back to listening."""
+    monkeypatch.setenv("LIVE11_INGET_SVAR_S", "0.05")
+    s = _service("ws://x")
+    anrop = []
+
+    async def lyssna():
+        anrop.append(1)
+
+    s.on_inget_svar = lyssna
+    await s._ingen_reaktion(time.monotonic())
+    assert anrop == [1]
+    s._senast_ut_t = time.monotonic() + 1   # Live answered after the speech: nothing to do
+    await s._ingen_reaktion(time.monotonic())
+    assert anrop == [1]
