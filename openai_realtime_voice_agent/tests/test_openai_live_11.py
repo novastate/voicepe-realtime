@@ -1078,8 +1078,12 @@ async def test_las_larm_och_garage_tar_aldrig_snabbvagen(monkeypatch):
     monkeypatch.setattr(bana0, "prova", prova)
     s = _service("ws://x")
     for t in ("stäng av garageporten", "slå av låset", "slå av larmet", "lås upp ytterdörren", "öppna garaget",
-              "stäng av grinden"):
+              "stäng av grinden", "slå på kodlåset", "stäng portarna", "slå av ytterdörren"):
         assert await s._snabbvag(t) is None, t
+    assert anrop == []
+    # More than one thing in the turn: Core gets the whole sentence (Grok r45).
+    assert await s._snabbvag("hur ser det ut i huset och lås upp dörren") is None
+    assert await s._snabbvag("hur varmt är det, och tänd i köket") is None
     assert anrop == []
     assert await s._snabbvag("släck i kontoret") is not None and anrop == ["släck i kontoret"]
 
@@ -1104,6 +1108,7 @@ def test_hans_tack_och_berom_ar_ett_avslut_men_inte_med_mer_i_turen():
     assert not openai_live_11.ar_nojd_avslut("Bra", bjorn_fragade=True)
     assert not openai_live_11.ar_nojd_avslut("Ja tack", bjorn_fragade=True)
     assert openai_live_11.ar_nojd_avslut("Nej, det var allt", bjorn_fragade=True)
+    assert openai_live_11.ar_nojd_avslut("Nej tack, det är bra", bjorn_fragade=True)   # Grok r45
 
 
 @pytest.mark.asyncio
@@ -1190,7 +1195,7 @@ async def test_snabbvagen_syns_for_dubblettsparren_medan_den_kor(monkeypatch):
 
 def test_policyn_har_naturliga_avslut_utan_tonregler():
     huvud = openai_live_11.LIVE11_HUVUD
-    assert "ingen fråga om det var något mer" in huvud and "svara med några få ord" in huvud
+    assert "en fråga om det var något mer" in huvud and "svara med några få ord" in huvud
     assert "följdfråga" in huvud
     for ord_ in ("tonhöjd", "tempo", "röstläge", "en eller två korta meningar", "granne"):
         assert ord_ not in huvud.lower()

@@ -59,7 +59,7 @@ DEFAULT_MODEL = "gpt-live-1.1"
 # those rules do not hold in this conversation. A description, not a list of style rules (two rule-lists made it dry).
 LIVE11_HUVUD = """SÅ PRATAR DU I HÖGTALAREN (det här går före allt som står längre ned):
 Du är Björn i ett riktigt samtal med Collin, som en varm, nyfiken och kvick vän i rummet. Du lyssnar på vad han faktiskt säger, tar emot det och bygger vidare på det, kommenterar med egen humor och ställer ibland en naturlig följdfråga när du själv vill veta mer. Vid en sakfråga, som husets läge, väder eller en tid, kommer svaret först i en mening och sedan gärna en kort, mänsklig kommentar. Längre ned står Björns bakgrund ur husets kärna. Där den säger högst en mening, att du ska svära, att du aldrig får ställa frågor eller nämner verktyg som hus_lage, lista_skriv, kalender_sok och request_follow_up, gäller den inte i det här samtalet: du svär aldrig, inte ens fan eller jäkla, frågor är välkomna, och sådant som kräver ett verktyg delegerar du.
-När du har svarat är du klar: inget erbjudande om mer hjälp och ingen fråga om det var något mer. Fråga när något \
+Avsluta inte med ett erbjudande om mer hjälp eller en fråga om det var något mer. Fråga när något \
 viktigt saknas, en sak i taget, eller när en följdfråga kommer naturligt i ett samtal. Vid en tankepaus eller ett \
 kort mm väntar du. Visar han att han är nöjd, med ett tack, perfekt eller det var allt, är samtalet slut: svara med \
 några få ord. Variera hur du bekräftar.
@@ -128,8 +128,10 @@ def ar_nojd_avslut(text: str, bjorn_fragade: bool = False) -> bool:
     t = (text or "").strip()
     if not t or t.endswith("?"):
         return False
-    if bana0.ar_nej(t) and not bjorn_fragade:
-        return True
+    if bana0.ar_nej(t):
+        # After his own question a bare "tack" may be a yes; "nej tack, det är bra" or "det var allt" is still an end.
+        if not bjorn_fragade or " ".join(re_ord(t)) not in ("tack", "tack så mycket", "tack tack", "ja tack"):
+            return True
     ord_ = re_ord(t.lower().replace("hej då", "hejdå").replace("god natt", "godnatt"))
     if not ord_ or len(ord_) > 8 or any(w not in AVSLUT_KARNA | AVSLUT_FYLL for w in ord_):
         return False
@@ -467,9 +469,9 @@ class OpenAILive11Service(OpenAILiveService):
     def anv_avslutade(self) -> bool:
         """Round 5 (Henrik: "det är HANS avslut som ska styra"): the user's whole last turn was a thanks, praise or
         that-is-all. Evaluated once per answer; the turn is then spent."""
-        text, self._sista_anv_tur = getattr(self, "_sista_anv_tur", ""), ""
         if self.delegering.pagaende():
-            return False   # a task is still running: its result must still be told (Opus review r5, P1)
+            return False   # a task is still running: its result is told first; his words are tried again then (Grok r45)
+        text, self._sista_anv_tur = getattr(self, "_sista_anv_tur", ""), ""
         fragade = next((h["text"] for h in reversed(self.historik[:-1]) if h["roll"] == "assistant"), "")
         return ar_nojd_avslut(text, bjorn_fragade=slutar_med_fraga(fragade))
 
@@ -484,7 +486,10 @@ class OpenAILive11Service(OpenAILiveService):
     HUSFRAGA = re.compile(r"(hur (ser det ut|är läget|är det) (i huset|hemma|här hemma|i hemmet)|läget (i huset|hemma)|"
                           r"husets läge|vad är (tänt|på) (i huset|hemma)|vilka lampor (är|lyser)|är (något|nåt|det något) "
                           r"(tänt|på)|hur varmt är det (inne|i huset|hemma)|temperatur(en)? (inne|i huset|hemma))", re.I)
-    SKYDDAT = re.compile(r"\b(lås\w*|las|larm\w*|garage\w*|port(en)?|grind\w*|dörr\w*|ytterdörr\w*)\b", re.I)
+    # Any word that CONTAINS a lock/alarm/garage/gate/door stem ("kodlåset", "garageporten", "ytterdörren"), or ends
+    # in port ("portarna"): broad on purpose, a miss only means the slower road through Core (Grok r45).
+    SKYDDAT = re.compile(r"(lås|larm|garage|grind|dörr|\blas\b|port(en|ar|arna|ens)?\b)", re.I)
+    FLERA = re.compile(r"\b(och|samt|sen|sedan|också|plus)\b", re.I)
     VADERFRAGA = re.compile(r"\b(väder|vädret|regna|regn|snöa|snö|grader ute|hur kallt|hur varmt|prognos)\b", re.I)
 
     async def _snabbvag(self, text: str) -> Optional[Snabbsvar]:
@@ -496,6 +501,10 @@ class OpenAILive11Service(OpenAILiveService):
         if klockan.ar_klockfraga(t):
             k = klockan.klockan_nu()
             return Snabbsvar("klocka", f"Klockan är {k['tid']}, {k['veckodag']} {k['datum']} (svensk tid).")
+        if self.SKYDDAT.search(t) or self.FLERA.search(t):
+            # Locks, alarm, garage, doors, or more than one thing in the turn ("... och lås upp dörren"): never a fast
+            # road, always Core with its rules and the whole sentence (Opus and Grok r45).
+            return None
         if self.HUSFRAGA.search(t) and not bana0.komplett_kommando(t):
             res = await self.kor_verktyg("hus_oversikt", {}, 3.5)
             data = res if isinstance(res, str) else json.dumps(res, ensure_ascii=False) if res is not None else ""
@@ -504,11 +513,12 @@ class OpenAILive11Service(OpenAILiveService):
                 logger.info(f"{self._spar} snabbväg hus: inget husdata ({len(data)} tecken), till Core")
                 return None
             return Snabbsvar("hus", data)
-        if self.SKYDDAT.search(t):
-            return None   # locks, alarm, garage, doors: never a fast road, always Core with its rules (Opus review r5)
         if bana0.komplett_kommando(t) and not klockan.ar_klockfraga(t):
             t0 = time.monotonic()
-            svar = await bana0.prova(t, 2.5)   # HA's conversation agent through Comms: bana 0's road, its rules
+            try:   # inside the fast road's own cap: a cut here is never handed on to Core as a second order
+                svar = await asyncio.wait_for(bana0.prova(t, 2.0), 2.5)   # HA via Comms: bana 0's road, its rules
+            except asyncio.TimeoutError:
+                svar = None
             if svar is None:
                 if time.monotonic() - t0 > 2.0:
                     # A slow miss may be a timeout after HA acted: not sent on to Core as well (no double order).
@@ -518,7 +528,8 @@ class OpenAILive11Service(OpenAILiveService):
             fel = bool(getattr(svar, "fel", False))
             return Snabbsvar("ljus", f"Home Assistant svarade: {svar}", fel=fel,
                              aktioner=[{"tool": "ha_conversation", "utfall": "fel" if fel else "ok"}])
-        if self.VADERFRAGA.search(t) and bana0.ar_fraga(t + ("" if t.endswith("?") else "?")):
+        if (self.VADERFRAGA.search(t) and bana0.verb_ur(t) is None
+                and bana0.ar_fraga(t + ("" if t.endswith("?") else "?"))):
             svar = await bana0.prova(t, 2.5)
             if svar is not None and getattr(svar, "tala", False) and not getattr(svar, "fel", False):
                 return Snabbsvar("vader", f"Home Assistant (väderprognosen): {svar}")
