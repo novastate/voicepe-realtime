@@ -1219,12 +1219,14 @@ HUSFRAGOR = ["Hur mår huset just nu", "Hur mår huset?", "hur är det hemma", "
              "Är det något tänt", "Hur står det till hemma", "Vilka lampor lyser", "hur är läget just nu"]
 INTE_HUSFRAGOR = ["Tänd i köket", "Släck allt", "Sätt på tvn", "Är dörren låst", "Är det kallt ute", "Hur mår du",
                   "Spela musik", "Stäng av lampan i hallen", "Öppna persiennerna", "Är allt bra med dig",
-                  "Vad är klockan", "Hur varmt blir det i morgon", "Släck allt som är på", "Är det okej om vi pratar sen"]
+                  "Vad är klockan", "Hur varmt blir det i morgon", "Släck allt som är på", "Är det okej om vi pratar sen",
+                  "Är något på? Kör igång dammsugaren", "Är något tänt, gör det mörkt", "Hur mår huset, värm upp det lite",
+                  "Är något igång, kan du fixa det"]
 
 
 def _ar_husfraga(t):
     S = openai_live_11.OpenAILive11Service
-    return bool(S.HUSFRAGA.search(t)) and not S.HUS_ORDER.search(t)
+    return bool(S.HUSFRAGA.search(t)) and not S.HUS_ORDER.search(t) and S.en_fraga(t)
 
 
 def test_tjugo_satt_att_fraga_om_huset_tar_snabbvagen():
@@ -1257,10 +1259,15 @@ def test_overlamning_kanns_igen():
     from app.live_delegering import ar_overlamning
     deleg = [{"tool": "delegate_to_agent", "utfall": "ok"}]
     assert ar_overlamning("Home kollar, jag hör av mig.", deleg)
-    assert ar_overlamning("Hemma kollar, jag återkommer.", [{"tool": "x", "utfall": "ok"}])
+    assert ar_overlamning("Hemma kollar, jag återkommer.", deleg)
     assert not ar_overlamning("Home kollar, jag hör av mig.", [])   # no action: an answer, if a poor one
     assert not ar_overlamning("Kontoret har taklampan tänd och det är 21 grader. Resten är släckt.", deleg)
     assert not ar_overlamning("Släckt i köket.", [{"tool": "ha_call", "utfall": "ok"}])
+    # Opus r6: finished actions, also delegated ones, are answers whatever they promise.
+    assert not ar_overlamning("Okej, jag släckte i köket.", deleg)
+    assert not ar_overlamning("Timern är satt, jag hör av mig när den ringer.", [{"tool": "set_timer", "utfall": "ok"}])
+    assert not ar_overlamning("Klart, påminnelsen är satt. Jag meddelar dig i morgon bitti.", deleg)
+    assert not ar_overlamning("Dammsugaren är igång och jobbar på i vardagsrummet.", [{"tool": "ha_call", "utfall": "ok"}])
 
 
 @pytest.mark.asyncio
@@ -1304,7 +1311,7 @@ async def test_fonstret_sparas_till_svaret_som_bar_resultatet():
     s._anv_sedan_fonster = True
     await s.delegering.skapad("d1", "Vad är det på kalendern i morgon?")
     await asyncio.sleep(0)
-    assert s.ville_prata()        # the acknowledgement while the task runs
+    assert not s.ville_prata()    # the acknowledgement while the task runs opens none (no chain on TV/echo)
     be.slapp.set()
     await s.delegering.uppdrag[-1].task
     assert s.ville_prata()        # the answer with the result still gets its window
@@ -1325,6 +1332,21 @@ async def test_tal_som_live_inte_svarar_pa_ger_lyssnar_igen(monkeypatch):
     s.on_inget_svar = lyssna
     await s._ingen_reaktion(time.monotonic())
     assert anrop == [1]
+    slut = time.monotonic()
+    await s._handle({"type": "session.output_audio.delta", "delta": base64.b64encode(bytes(960)).decode()})
+    await s._ingen_reaktion(slut)   # Live's zeros are no answer (Opus r6)
+    assert anrop == [1, 1]
     s._senast_ut_t = time.monotonic() + 1   # Live answered after the speech: nothing to do
     await s._ingen_reaktion(time.monotonic())
-    assert anrop == [1]
+    assert anrop == [1, 1]
+
+
+def test_kostnaden_per_samtal_loggas_fran_serverns_rakning(caplog):
+    """Henrik 2026-11-28: USD per call in the journal. GPT-Live bills the session's duration (0.05 USD/min)."""
+    s = _service("ws://x")
+    s._session_t0 = time.monotonic() - 5
+    s._fakturerat_s = 120.0
+    with caplog.at_level("INFO"):
+        s._logga_kostnad()
+    rad = next(r.getMessage() for r in caplog.records if "kostnad" in r.getMessage())
+    assert "s=120" in rad and "usd=0.100" in rad and "källa=server" in rad

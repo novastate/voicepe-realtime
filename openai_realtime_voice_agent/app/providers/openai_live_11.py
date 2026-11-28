@@ -355,8 +355,10 @@ class OpenAILive11Service(OpenAILiveService):
             await self._slapp_fore_start()
             self._starta_fyllning()
         elif typ == "session.output_audio.delta":
-            self._senast_ut_t = time.monotonic()
-            await self._audio_out(base64.b64decode(ev.get("delta") or ""))
+            pcm = base64.b64decode(ev.get("delta") or "")
+            if any(pcm):
+                self._senast_ut_t = time.monotonic()   # real sound only: Live streams zeros all the time (Opus r6)
+            await self._audio_out(pcm)
         elif typ == "session.output_transcript.delta":
             d = ev.get("delta") or ""
             if d:
@@ -389,6 +391,8 @@ class OpenAILive11Service(OpenAILiveService):
             u = ev.get("usage") or {}
             cw = (ev.get("context_window") or {}).get("usage_ratio")
             logger.info(f"{self._spar} usage s={u.get('seconds')} aktiv={u.get('active_seconds')} kontext={cw}")
+            if u.get("seconds") is not None:
+                self._fakturerat_s = float(u.get("seconds") or 0)   # cumulative per session: never summed (SDK doc)
         elif typ == "error":
             self.matning.fel += 1
             err = ev.get("error") or {}
@@ -484,8 +488,9 @@ class OpenAILive11Service(OpenAILiveService):
         ja = getattr(self, "_anv_sedan_fonster", False)
         if ja and self.delegering.pagaende():
             # Round 6 (23:56): Live's own "jag kollar" consumed the flag, so the real answer after the delegation got no
-            # window. While a task runs the flag is kept for the answer that carries its result.
-            return True
+            # window. While a task runs, its acknowledgements open none (no chain of windows on TV or echo, Opus r6);
+            # the flag is kept for the answer that carries the result.
+            return False
         self._anv_sedan_fonster = False
         return ja
 
@@ -503,7 +508,14 @@ class OpenAILive11Service(OpenAILiveService):
         r"|\bär (något|nåt|det något|det nåt) (öppet|på|tänt|igång|fel)\b|\bvad är (tänt|på|öppet|igång)\b"
         r"|\bvilka lampor (är|lyser)|\b(har|lämnade) (jag|vi) (lämnat )?(något|nåt) (på|tänt|öppet)"
         r"|\bhur varmt är det (inne|i huset|hemma)|\btemperatur(en)? (inne|i huset|hemma))", re.I)
-    HUS_ORDER = re.compile(r"\b(tänd|släck|stäng|öppna|sätt|slå|starta|stoppa|spela|höj|sänk|dimma|aktivera)\b", re.I)
+    HUS_ORDER = re.compile(r"\b(tänd|släck|stäng|öppna|sätt|slå|starta|stoppa|spela|höj|sänk|dimma|aktivera|kör|värm|kyl|"
+                           r"gör|fixa|ändra|byt|dra|öka|minska|ställ|kan du|skulle du|vill du|se till|ta bort|lägg)\b", re.I)
+
+    @staticmethod
+    def en_fraga(t: str) -> bool:
+        """One question only: "Är något på? Kör igång dammsugaren" carries an order after it (Opus r6)."""
+        delar = [d for d in re.split(r"[.?!,;:]+", t or "") if d.strip()]
+        return len(delar) <= 1
     # Any word that CONTAINS a lock/alarm/garage/gate/door stem ("kodlåset", "garageporten", "ytterdörren"), or ends
     # in port ("portarna"): broad on purpose, a miss only means the slower road through Core (Grok r45).
     SKYDDAT = re.compile(r"(lås|larm|garage|grind|dörr|\blas\b|port(en|ar|arna|ens)?\b)", re.I)
@@ -523,7 +535,8 @@ class OpenAILive11Service(OpenAILiveService):
             # Locks, alarm, garage, doors, or more than one thing in the turn ("... och lås upp dörren"): never a fast
             # road, always Core with its rules and the whole sentence (Opus and Grok r45).
             return None
-        if self.HUSFRAGA.search(t) and not self.HUS_ORDER.search(t) and not bana0.komplett_kommando(t):
+        if (self.HUSFRAGA.search(t) and not self.HUS_ORDER.search(t) and self.en_fraga(t)
+                and not bana0.komplett_kommando(t)):
             return await self._hus_oversikt()
         if bana0.komplett_kommando(t) and not klockan.ar_klockfraga(t):
             t0 = time.monotonic()
@@ -563,7 +576,7 @@ class OpenAILive11Service(OpenAILiveService):
         """Round 6: Core only handed the question on ("Home kollar, jag hör av mig"). When the question is about the
         house and is no order, the read-only house overview answers it now. Anything else: None (told honestly)."""
         t = (text or "").strip()
-        if not self.HUSORD.search(t) or self.HUS_ORDER.search(t) or self.FLERA.search(t):
+        if not self.HUSORD.search(t) or self.HUS_ORDER.search(t) or self.FLERA.search(t) or not self.en_fraga(t):
             return None
         return await self._hus_oversikt()
 
@@ -940,11 +953,27 @@ class OpenAILive11Service(OpenAILiveService):
         else:
             self._ateransluten = False
 
+    def _logga_kostnad(self) -> None:
+        """Henrik 2026-11-28 (about 2 USD on tests): USD per call in the journal. GPT-Live bills the session's duration
+        per second (docs/pricing, gpt-live-1.1: 0.05 USD per active minute; standby 0.02 is WebRTC only), not audio
+        or tokens; delegation runs on our own backend. Server count (session.usage.updated) first, own clock if none."""
+        t0 = getattr(self, "_session_t0", 0.0)
+        if not t0:
+            return
+        server = getattr(self, "_fakturerat_s", None)
+        sek = server if server is not None else time.monotonic() - t0
+        usd = sek / 60 * _env_float("LIVE11_USD_PER_MIN", 0.05)
+        logger.info(f"{self._spar} kostnad session={getattr(self, 'session_id', '-')} s={sek:.0f} "
+                    f"källa={'server' if server is not None else 'klocka'} usd={usd:.3f} "
+                    f"delegeringar={sum(1 for u in self.delegering.uppdrag if u.gen == self.delegering.gen)}")
+        self._session_t0, self._fakturerat_s = 0.0, None
+
     async def _disconnect(self):
         if self._fyll_task is not None:
             self._fyll_task.cancel()
             self._fyll_task = None
         self._fore_start = []
+        self._logga_kostnad()
         rad = f"{self.matning.rad()} ops={len(self.delegering.uppdrag)}"
         if rad != getattr(self, "_senaste_sammanfattning", None):   # stop/cancel/sleep all end here: one line each
             self._senaste_sammanfattning = rad

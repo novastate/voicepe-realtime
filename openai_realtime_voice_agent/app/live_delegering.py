@@ -70,8 +70,11 @@ DUBBLETT_KLAR = "Samma uppgift gjordes nyss och ska inte göras igen. Det blev s
 # (DELEGATION_PROMOTE_MS_ROST) and answers "Home kollar, jag hör av mig". Live read that out as its answer and
 # nothing more came: the result arrives later as a "sent svar" (Telegram, or asked on the speaker after the talk).
 # A short promise with no facts is never told as an answer.
-OVERLAMNING = re.compile(r"(hör av mig|återkommer|kollar (det|på det|upp det|vidare)?|tittar på det|jobbar på|ska kolla|"
-                         r"svaret kommer|kommer tillbaka|meddelar|vill du höra det|har mer om)", re.I)
+OVERLAMNING = re.compile(r"(hör av mig|återkommer|\bkollar\b|tittar på det|ska kolla|svaret kommer|kommer tillbaka med|"
+                         r"vill du höra det|har mer om)", re.I)
+# A finished action says so; such an answer is never a hand-off, whatever else it promises (Opus r6).
+GJORT = re.compile(r"\b(klart|klar|gjort|släckt|släckte|tänt|tände|satt|satte|startat|startade|stängt|stängde|igång|"
+                   r"öppnat|öppnade|låst|låste|ändrat|ändrade|ringer|påminn\w*|timer\w*|grader|procent)\b", re.I)
 OVERLAMNING_TEXT = ("Husets backend gav inget svar nu: frågan gick vidare till en annan agent och svaret kommer senare "
                     "som ett meddelande. Säg ärligt och kort att du inte fick svaret nu. Lova inte att du hör av dig "
                     "och påstå inget om hur det är.")
@@ -83,7 +86,7 @@ def ar_overlamning(svar: str, aktioner: List[Dict[str, Any]]) -> bool:
     if not aktioner or len(t) > 200:
         return False
     delegerat = all("delegat" in str(a.get("tool") or "") for a in aktioner)
-    return bool(OVERLAMNING.search(t)) or (delegerat and not re.search(r"\d", t))
+    return delegerat and bool(OVERLAMNING.search(t)) and not GJORT.search(t) and not re.search(r"\d", t)
 
 
 SNABB_TAK_S = _env_float("LIVE11_SNABB_TAK_S", 4.0)   # a fast road slower than this is no fast road: Core takes it
@@ -426,6 +429,8 @@ class Delegering:
                 innehall = await self._overlamning(u) if u.gen == self.gen else "Från förra anslutningen. " + OVERLAMNING_TEXT
                 if innehall is None:
                     return   # the fallback's data went to Live instead
+                if u.gen != self.gen:
+                    typ = "session.thinking.append"
             await self._till_live(typ, u, innehall)
         except Exception as e:
             logger.warning(f"⚠️ live11: result could not be sent to Live ({type(e).__name__}); kept in state")
@@ -445,6 +450,8 @@ class Delegering:
                 res = None
         logger.info(f"{self.spar.replace(' delegering', '')} överlämning op={u.op} tecken={len(u.svar)} aktioner={verktyg} "
                     f"reserv={'hus' if res is not None else 'nej'} s={self.klocka() - u.start_t:.2f}")
+        if u.gen != self.gen:
+            return "Från förra anslutningen. " + OVERLAMNING_TEXT   # reconnected during the fallback: no old id sent
         if res is None:
             return OVERLAMNING_TEXT
         await self._skicka_data(u, res)
