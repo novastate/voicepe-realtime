@@ -576,7 +576,8 @@ class OpenAILive11Service(OpenAILiveService):
         """Round 6: Core only handed the question on ("Home kollar, jag hör av mig"). When the question is about the
         house and is no order, the read-only house overview answers it now. Anything else: None (told honestly)."""
         t = (text or "").strip()
-        if not self.HUSORD.search(t) or self.HUS_ORDER.search(t) or self.FLERA.search(t) or not self.en_fraga(t):
+        if (not self.HUSORD.search(t) or self.HUS_ORDER.search(t) or self.SKYDDAT.search(t) or self.FLERA.search(t)
+                or not self.en_fraga(t)):   # "Lås huset" is an order, never answered with the overview (Grok r6)
             return None
         return await self._hus_oversikt()
 

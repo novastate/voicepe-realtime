@@ -73,11 +73,13 @@ DUBBLETT_KLAR = "Samma uppgift gjordes nyss och ska inte göras igen. Det blev s
 OVERLAMNING = re.compile(r"(hör av mig|återkommer|\bkollar\b|tittar på det|ska kolla|svaret kommer|kommer tillbaka med|"
                          r"vill du höra det|har mer om)", re.I)
 # A finished action says so; such an answer is never a hand-off, whatever else it promises (Opus r6).
-GJORT = re.compile(r"\b(klart|klar|gjort|släckt|släckte|tänt|tände|satt|satte|startat|startade|stängt|stängde|igång|"
-                   r"öppnat|öppnade|låst|låste|ändrat|ändrade|ringer|påminn\w*|timer\w*|grader|procent)\b", re.I)
-OVERLAMNING_TEXT = ("Husets backend gav inget svar nu: frågan gick vidare till en annan agent och svaret kommer senare "
-                    "som ett meddelande. Säg ärligt och kort att du inte fick svaret nu. Lova inte att du hör av dig "
-                    "och påstå inget om hur det är.")
+GJORT = re.compile(r"\b(klart|klar|gjort|släckt\w*|släckte|tänd\w*|tänt|tände|satt|satte|startat|startade|stängt|stängd\w*|"
+                   r"stängde|igång|öppnat|öppnade|öppen|öppet|öppna|låst|låste|upplåst|ändrat|ändrade|avstängd\w*|"
+                   r"påslag\w*|ringer|påminn\w*|timer\w*|grader|procent)\b", re.I)
+VANTAR_PA = re.compile(r"\bnär (det|den|han|hon|jag) är (klart|klar)\b", re.I)   # "jag hör av mig när det är klart"
+OVERLAMNING_TEXT = ("Husets backend gav inget färdigt svar nu: frågan gick vidare till en annan agent och svaret kommer "
+                    "senare som ett meddelande. Säg ärligt och kort att du inte fick svaret nu. Lova inte att du hör av "
+                    "dig och påstå inget om hur det är.")
 
 
 def ar_overlamning(svar: str, aktioner: List[Dict[str, Any]]) -> bool:
@@ -86,7 +88,8 @@ def ar_overlamning(svar: str, aktioner: List[Dict[str, Any]]) -> bool:
     if not aktioner or len(t) > 200:
         return False
     delegerat = all("delegat" in str(a.get("tool") or "") for a in aktioner)
-    return delegerat and bool(OVERLAMNING.search(t)) and not GJORT.search(t) and not re.search(r"\d", t)
+    return (delegerat and bool(OVERLAMNING.search(t)) and not GJORT.search(VANTAR_PA.sub("", t))
+            and not re.search(r"\d", t))
 
 
 SNABB_TAK_S = _env_float("LIVE11_SNABB_TAK_S", 4.0)   # a fast road slower than this is no fast road: Core takes it
@@ -426,7 +429,8 @@ class Delegering:
                     f"till={typ.split('.')[1]} gen={u.gen}/{self.gen}")
         try:
             if overl:
-                innehall = await self._overlamning(u) if u.gen == self.gen else "Från förra anslutningen. " + OVERLAMNING_TEXT
+                innehall = (await self._overlamning(u) if u.gen == self.gen
+                            else "Från förra anslutningen. " + OVERLAMNING_TEXT)
                 if innehall is None:
                     return   # the fallback's data went to Live instead
                 if u.gen != self.gen:
@@ -439,7 +443,7 @@ class Delegering:
         """Core only promised to come back. Read-only fallback first (the house overview, when the question is about
         the house); else the honest line. None = the fallback's data was sent."""
         verktyg = [str(a.get("tool") or "?") for a in u.aktioner]
-        res = None
+        res, slut_t, u.slut_t = None, u.slut_t, None   # still running while the fallback reads (window, Grok r6)
         if self.reserv is not None:
             try:
                 res = await asyncio.wait_for(self.reserv(u.text or u.fraga), SNABB_TAK_S)
@@ -448,12 +452,16 @@ class Delegering:
             except Exception as e:
                 logger.info(f"{self.spar} reserv miss ({type(e).__name__})")
                 res = None
+            finally:
+                u.slut_t = slut_t
         logger.info(f"{self.spar.replace(' delegering', '')} överlämning op={u.op} tecken={len(u.svar)} aktioner={verktyg} "
                     f"reserv={'hus' if res is not None else 'nej'} s={self.klocka() - u.start_t:.2f}")
+        u.slut_t = slut_t
+        text = OVERLAMNING_TEXT
         if u.gen != self.gen:
-            return "Från förra anslutningen. " + OVERLAMNING_TEXT   # reconnected during the fallback: no old id sent
+            return "Från förra anslutningen. " + text   # reconnected during the fallback: no old id sent
         if res is None:
-            return OVERLAMNING_TEXT
+            return text
         await self._skicka_data(u, res)
         return None
 

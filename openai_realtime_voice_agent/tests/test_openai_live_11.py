@@ -1268,6 +1268,10 @@ def test_overlamning_kanns_igen():
     assert not ar_overlamning("Timern är satt, jag hör av mig när den ringer.", [{"tool": "set_timer", "utfall": "ok"}])
     assert not ar_overlamning("Klart, påminnelsen är satt. Jag meddelar dig i morgon bitti.", deleg)
     assert not ar_overlamning("Dammsugaren är igång och jobbar på i vardagsrummet.", [{"tool": "ha_call", "utfall": "ok"}])
+    # Grok r6
+    assert not ar_overlamning("Lampan är tänd, jag hör av mig.", deleg)
+    assert not ar_overlamning("Garaget är öppet, jag kollar att det stannar.", deleg)
+    assert ar_overlamning("Home kollar, jag hör av mig när det är klart.", deleg)
 
 
 @pytest.mark.asyncio
@@ -1281,7 +1285,7 @@ async def test_overlamning_laeses_inte_upp_som_svar(caplog):
         u = await s.delegering.skapad("d1", "Vad har jag för möten i morgon")
         await u.task
     svar = [e["content"] for e in sent if e["type"] == "session.commentary.append"]
-    assert len(svar) == 1 and "inget svar nu" in svar[0] and "jag hör av mig" not in svar[0]
+    assert len(svar) == 1 and "inget färdigt svar nu" in svar[0] and "jag hör av mig" not in svar[0]
     assert any("överlämning" in r.getMessage() for r in caplog.records)
 
 
@@ -1350,3 +1354,11 @@ def test_kostnaden_per_samtal_loggas_fran_serverns_rakning(caplog):
         s._logga_kostnad()
     rad = next(r.getMessage() for r in caplog.records if "kostnad" in r.getMessage())
     assert "s=120" in rad and "usd=0.100" in rad and "källa=server" in rad
+
+
+@pytest.mark.asyncio
+async def test_las_huset_far_aldrig_husoversikten_som_svar():
+    """Grok r6: 'Lås huset' handed on by Core must not be answered with the overview."""
+    s = _service("ws://x")
+    assert await s._husreserv("Lås huset") is None
+    assert await s._husreserv("lås upp dörren hemma") is None

@@ -100,7 +100,7 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     service.on_motor_avbrott = _motor_avbrott
     service.vakt = _vakt
     async def _lyssna_igen() -> None:
-        if phase_emitter.phase == "thinking":
+        if phase_emitter.phase == "thinking" and not getattr(service, "_reply_open", False):
             await phase_emitter._emit("listening")
 
     service.on_inget_svar = _lyssna_igen
