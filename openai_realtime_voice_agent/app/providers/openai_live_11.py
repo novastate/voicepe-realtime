@@ -53,9 +53,16 @@ DEFAULT_MODEL = "gpt-live-1.1"
 
 # Section 5 of the requirements (Bjorn_Live_Voice_Requirements v2.0), with the three headings the Live prompting
 # guide asks to keep. It goes AFTER Björn's own text (the persona from Core, bjorn_karna), never instead of it.
-LIVE11_POLICY = """
+# Round 3 (Henrik 2026-11-28: "för rak, torr och tråkig", against ChatGPT 1.1 on the phone). Core's text (bjorn_karna,
+# 6.5 k chars) asks for one sentence, swearing every other answer, no question marks, and names tools Live does not
+# have here. Core's text is not changed; this short description of the person comes FIRST and says plainly which of
+# those rules do not hold in this conversation. A description, not a list of style rules (two rule-lists made it dry).
+LIVE11_HUVUD = """SÅ PRATAR DU I HÖGTALAREN (det här går före allt som står längre ned):
+Du är Björn i ett riktigt samtal med Collin, som en varm, nyfiken och kvick vän i rummet. Du lyssnar på vad han faktiskt säger, tar emot det och bygger vidare på det, kommenterar med egen humor och ställer ibland en naturlig följdfråga när du själv vill veta mer. Vid en sakfråga, som husets läge, väder eller en tid, kommer svaret först i en mening och sedan gärna en kort, mänsklig kommentar. Längre ned står Björns bakgrund ur husets kärna. Där den säger högst en mening, att du ska svära, att du aldrig får ställa frågor eller nämner verktyg som hus_lage, lista_skriv, kalender_sok och request_follow_up, gäller den inte i det här samtalet: du svär inte, frågor är välkomna, och sådant som kräver ett verktyg delegerar du.
 
-SAMTAL I HÖGTALAREN: Tala naturlig svenska. Var kort, konkret och lugn. Utveckla när användaren vill ha mer.
+"""
+
+LIVE11_POLICY = """
 
 Backchannel policy: Använd sparsamma, naturliga lyssningsljud när det hjälper. Ta inte över samtalet medan
 användaren formulerar sin tanke. Ett kort mm eller ja från användaren kan vara en bekräftelse, inte en ny fråga.
@@ -72,7 +79,8 @@ aldrig att du kollar. Återge verifierade resultat. Påstå aldrig att en åtgä
 avbryta en uppgift: ber användaren dig avbryta uppgiften, delegera det. Lås, larm och garage sköter du aldrig själv.
 Håll isär flera uppgifter: svara på en i taget och blanda inte ihop deras resultat.
 
-Ton: Kort betyder få ord, inte burdus. Svär inte och använd inga grova ord, även om personligheten är rak."""
+BJÖRNS BAKGRUND UR HUSETS KÄRNA (där den krockar med det som står överst gäller det som står överst):
+"""
 
 _SPAR = "📈 live11"
 
@@ -210,7 +218,8 @@ class OpenAILive11Service(OpenAILiveService):
         rost = self._rost()   # first: the instructions carry an own voice's description, never a built-in's (review r1)
         cfg: Dict[str, Any] = {
             "model": o.model or DEFAULT_MODEL,
-            "instructions": (o.instructions or "") + LIVE11_POLICY + (_rostbeskrivning() if egen_rost(rost) else ""),
+            "instructions": LIVE11_HUVUD + LIVE11_POLICY.lstrip("\n") + "\n" + (o.instructions or "")
+                            + (_rostbeskrivning() if egen_rost(rost) else ""),
             "audio": {"format": {"type": "audio/pcm", "rate": IN_RATE}, "output": {"voice": rost_falt(rost)}},
             "delegation": {"type": "client",
                            "acknowledgement_delay_ms": int(_env_float("LIVE11_ACK_MS", 800.0))},
@@ -218,6 +227,9 @@ class OpenAILive11Service(OpenAILiveService):
         seed = self._seed()
         if seed:
             cfg["input"] = seed
+        logger.info(f"{self._spar} instruktion tecken={len(cfg['instructions'])} ordning=huvud({len(LIVE11_HUVUD)}),"
+                    f"policy({len(LIVE11_POLICY)}),kärna+språk+idag({len(o.instructions or '')})"
+                    f"{',röstbeskrivning' if egen_rost(rost) else ''}")
         return cfg
 
     def _rost(self) -> str:
@@ -384,6 +396,13 @@ class OpenAILive11Service(OpenAILiveService):
         while rader and sum(len(r) + 1 for r in rader) > 800:
             rader.pop(0)   # whole lines only, oldest first
         return "\n".join(rader)
+
+    AVSKED = re.compile(r"\b(hej då|hejdå|vi hörs|hörs|ha det bra|ha det gott|god natt|vi ses)\b", re.I)
+
+    def avsked(self) -> bool:
+        """Björn's last answer was a goodbye ('Bra. Hörs.', 'Hej då.'): the window is not held open after it."""
+        text = (self._bjorn or next((h["text"] for h in reversed(self.historik) if h["roll"] == "assistant"), "")).strip()
+        return bool(text) and bool(self.AVSKED.search(text[-30:]))   # the end of the answer, not a word in its middle
 
     def tur_text(self) -> str:
         return self._anv_tur

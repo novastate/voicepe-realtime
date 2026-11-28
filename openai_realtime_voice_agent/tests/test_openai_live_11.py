@@ -192,7 +192,8 @@ def test_session_start_ar_live_11_med_klientdelegering():
     assert cfg["audio"] == {"format": {"type": "audio/pcm", "rate": 24000}, "output": {"voice": "marin"}}
     assert cfg["delegation"] == {"type": "client", "acknowledgement_delay_ms": 800}
     assert "tools" not in json.dumps(cfg["delegation"])
-    assert cfg["instructions"].startswith("Du är Björn, husets björn.")
+    assert cfg["instructions"].startswith(openai_live_11.LIVE11_HUVUD)   # round 3: the person first
+    assert cfg["instructions"].index("Delegation policy:") < cfg["instructions"].index("Du är Björn, husets björn.")
     for rubrik in ("Backchannel policy:", "Interruption policy:", "Delegation policy:"):
         assert rubrik in cfg["instructions"]
     assert "input" not in cfg   # nothing to seed on the first session
@@ -801,7 +802,81 @@ async def test_sessionens_id_och_serverns_rost_loggas(caplog):
 
 def test_policyn_forbjuder_svordomar_och_blandade_uppgifter():
     pol = openai_live_11.LIVE11_POLICY
-    assert "Svär inte" in pol and "blanda inte ihop" in pol
+    huvud = openai_live_11.LIVE11_HUVUD
+    assert "du svär inte" in huvud and "blanda inte ihop" in pol
+    assert "går före allt" in huvud and "frågor är välkomna" in huvud
+    # Two trials made the voice monotonous/dry: no rules about pitch, tempo or register, no long rule lists.
+    for ord_ in ("tonhöjd", "tempo", "röstläge"):
+        assert ord_ not in (huvud + pol).lower()
+    assert len(huvud) < 1200
+
+
+class _Fas:
+    def __init__(self):
+        self.phase, self.idle_since, self.onskat = "idle", 0.0, 0
+
+    def note_follow_up_requested(self):
+        self.onskat += 1
+
+
+@pytest.mark.asyncio
+async def test_varje_fardigt_svar_ber_om_uppfoljningsfonstret():
+    """Round 3, the trial 22:33: 1.1 never asked for the follow-up window (no request_follow_up tool), so the device
+    shut its mic after every answer. Every finished answer now asks; a goodbye does not."""
+    from types import SimpleNamespace
+    from app.websocket_handler import koppla_live11
+    s = _service("ws://x")
+    s.sover = False
+    klara = []
+
+    async def tur_klar():
+        klara.append(1)
+
+    s.set_turn_complete_handler(tur_klar)
+    fas = _Fas()
+    koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None), fas, SimpleNamespace(sedan_svar=lambda: 99.0))
+    s._bjorn = "Elva grader och mulet, perfekt promenadväder om man gillar grått."
+    await s._on_turn_complete()
+    assert fas.onskat == 1 and klara == [1]
+    s._bjorn = "Bra. Hörs."
+    await s._on_turn_complete()
+    assert fas.onskat == 1 and klara == [1, 1]   # a goodbye: no window, the turn still completes
+    s._bjorn = "Hej då, Collin!"
+    assert s.avsked()
+
+
+@pytest.mark.asyncio
+async def test_fonstret_begars_nar_svaret_tar_slut_i_en_riktig_session(monkeypatch):
+    """End to end on the fake Live: the reply ends by silence -> the turn completes -> the window is asked for."""
+    from types import SimpleNamespace
+    from app.websocket_handler import koppla_live11
+    monkeypatch.setenv("OPENAI_LIVE_REPLY_GAP_MS", "100")
+    fake = FakeLive()
+    server, url = await _server(fake)
+    async with server:
+        s = _service(url)
+        s._fas_vad = None
+        s.set_turn_complete_handler(None)
+        fas = _Fas()
+        koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None), fas, SimpleNamespace(sedan_svar=lambda: 99.0))
+        await s.vakna()
+        await fake.send(type="session.output_transcript.delta", delta="Det är tolv grader.", start_ms=1, end_ms=2)
+        await fake.send(type="session.output_audio.delta", delta=_ljud())
+        assert await _vant(lambda: fas.onskat == 1, 2.0)
+        await s.sova("klar")
+
+
+def test_av_med_flaggan_ber_inget_fonster(monkeypatch):
+    monkeypatch.setenv("LIVE11_UPPFOLJNING", "0")
+    from types import SimpleNamespace
+    from app.websocket_handler import koppla_live11
+    s = _service("ws://x")
+    s.sover = False
+    fas = _Fas()
+    koppla_live11(s, SimpleNamespace(recovery=None, barge_in_t=None), fas, SimpleNamespace(sedan_svar=lambda: 99.0))
+    s._bjorn = "Tolv grader."
+    asyncio.run(s._on_turn_complete())
+    assert fas.onskat == 0
 
 
 @pytest.mark.asyncio

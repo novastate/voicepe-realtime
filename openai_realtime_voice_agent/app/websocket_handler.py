@@ -100,6 +100,23 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     service.on_motor_avbrott = _motor_avbrott
     service.vakt = _vakt
 
+    # Round 3 (Henrik 2026-11-28: "jag pratar in på svaret och inget händer"): Gemini asks for the follow-up window with
+    # its request_follow_up tool; 1.1 has no tools, so the device got no window after any answer (0 'request_follow_up
+    # sent' in 3 h). Every finished answer in an open session asks for it, through the same PhaseEmitter path, so
+    # the device opens its mic after the answer's audio has played. A goodbye closes it, as the Core text says.
+    orig = getattr(service, "_on_turn_complete", None)
+
+    async def _klar_med_uppfoljning():
+        if os.environ.get("LIVE11_UPPFOLJNING", "1") != "0" and not getattr(service, "sover", False):
+            if service.avsked():
+                logger.info("📈 live11 uppföljning: inget fönster efter ett avsked")
+            else:
+                phase_emitter.note_follow_up_requested()
+        if orig is not None:
+            await orig()
+
+    service._on_turn_complete = _klar_med_uppfoljning
+
 
 def koppla_egen_tur(service, connection, phase_emitter, serializer) -> None:
     """GEMINI_EGEN_TUR (the engine runs the turns in this room): what is still ours.
