@@ -127,6 +127,7 @@ class Uppdrag:
     slut_t: Optional[float] = None
     task: Optional[asyncio.Task] = None
     text: str = ""               # the user's own words for this delegation (the retry check compares these)
+    snabb: str = ""              # which fast road answered it (klocka, hus, ljus, vader), empty = Core
 
     def nyckel(self) -> str:
         return normalisera(self.text or self.fraga)
@@ -338,6 +339,7 @@ class Delegering:
             self.uppdrag.remove(u)   # not done here: Core takes the request as a new operation
             return None
         u.status, u.svar, u.aktioner, u.slut_t = ("fel" if res.fel else "klar"), res.text, list(res.aktioner), self.klocka()
+        u.snabb = res.typ
         logger.info(f"{self.spar} slut op={u.op} snabb={res.typ} utfall={u.status} s={u.slut_t - t0:.2f} "
                     f"(från delegering {u.slut_t - start_t:.2f}) tecken={len(res.text)} aktioner={len(res.aktioner)}")
         await self._skicka_data(u, res)

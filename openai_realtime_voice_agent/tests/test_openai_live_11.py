@@ -1368,3 +1368,56 @@ async def test_las_huset_far_aldrig_husoversikten_som_svar():
     s = _service("ws://x")
     assert await s._husreserv("Lås huset") is None
     assert await s._husreserv("lås upp dörren hemma") is None
+
+
+# --- round 7: orders are always delegated and never confirmed without a result; one journal line per turn -------------
+
+def test_policyn_sager_att_bestallningar_alltid_delegeras_och_aldrig_bekraftas_utan_resultat():
+    p = openai_live_11.LIVE11_POLICY
+    assert "delegerar du\nalltid" in p or "delegerar du alltid" in p.replace("\n", " ")
+    assert "Säg aldrig att något är tänt, släckt, låst" in p.replace("\n", " ")
+
+
+def _tur(s, anv, svar, caplog):
+    s._tur_anv, s._tur_start_t = anv, time.monotonic() - 2
+    s._tal_slut_t, s._spelstart_t = time.monotonic() - 1.0, time.monotonic()
+    s._bjorn = svar
+    with caplog.at_level("INFO"):
+        s._logga_tur("klart")
+    return next(r.getMessage() for r in caplog.records if "live11 tur " in r.getMessage())
+
+
+def test_turraden_fangar_en_bekraftelse_utan_delegering(caplog):
+    """Eval 2026-11-29: 'Tänd i vardagsrummet' got 'Fixat, ljuset är på där inne' without any delegation."""
+    s = _service("ws://x")
+    rad = _tur(s, "Tänd i vardagsrummet", "Fixat, ljuset är på där inne.", caplog)
+    assert "typ=order" in rad and "deleg=0" in rad and "bekraftelse_utan_resultat=ja" in rad
+    assert "vardagsrummet" not in rad and "Fixat" not in rad   # no words in the journal
+    assert 900 <= int(rad.split("forsta_ms=")[1].split()[0]) <= 1100
+
+
+@pytest.mark.asyncio
+async def test_turraden_med_resultat_ar_ingen_falsk_bekraftelse(caplog):
+    be = FakeBackend(svar="Tänt i vardagsrummet.", aktioner=[{"tool": "ha_call", "utfall": "ok"}])
+    s = _service("ws://x", be)
+    s.delegering.snabb = None
+    sent = []
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+    t0 = time.monotonic()
+    s._deleg_t = [t0]
+    u = await s.delegering.skapad("d1", "Tänd i vardagsrummet", start_t=t0)
+    await u.task
+    s._tur_anv, s._tur_start_t = "Tänd i vardagsrummet", t0 - 1
+    s._tal_slut_t, s._spelstart_t, s._bjorn = t0 - 0.5, time.monotonic(), "Nu är det tänt i vardagsrummet."
+    with caplog.at_level("INFO"):
+        s._logga_tur("klart")
+    rad = next(r.getMessage() for r in caplog.records if "live11 tur " in r.getMessage())
+    assert "deleg=1" in rad and "resultat=1" in rad and "bekraftelse_utan_resultat=nej" in rad
+
+
+def test_turtyper():
+    s = _service("ws://x")
+    assert s.tur_typ("Är larmet på?") == "skyddat"
+    assert s.tur_typ("Släck i köket") == "order"
+    assert s.tur_typ("Hur mår huset just nu") == "las"
+    assert s.tur_typ("Berätta något kul") == "annat"

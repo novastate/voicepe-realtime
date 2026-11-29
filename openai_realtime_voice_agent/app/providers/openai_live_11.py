@@ -79,7 +79,9 @@ Delegation policy: Husets backend kan: styra huset (ljus, media, scener, värme,
 minnet om familjen, kalendern, väder, nyheter, sport, sökning på nätet och djupare analys. Delegera när frågan
 kräver aktuell information, en åtgärd i huset, minne eller analys. Delegera inte enkla samtalsfrågor, småprat eller
 frågor om det som just sagts. Fortsätt lyssna medan arbetet pågår. Säg högst en kort sak medan du väntar och upprepa
-aldrig att du kollar. Återge verifierade resultat. Påstå aldrig att en åtgärd lyckats innan backend har bekräftat det. Skilj på att sluta prata och att
+aldrig att du kollar. Återge verifierade resultat. En beställning (tänd, släck, sätt, stäng, starta, ändra, lås) delegerar du
+alltid, också när du ser husets läge. Säg aldrig att något är tänt, släckt, låst, stängt, påslaget eller ändrat förrän ett
+resultat från delegeringen visar det; säg i stället kort att du ordnar det. Skilj på att sluta prata och att
 avbryta en uppgift: ber användaren dig avbryta uppgiften, delegera det. Lås, larm och garage sköter du aldrig själv.
 Håll isär flera uppgifter: svara på en i taget och blanda inte ihop deras resultat.
 
@@ -121,6 +123,11 @@ def kompakt_hus(o: Dict[str, Any]) -> str:
                 delar.append(f"{x.get('namn')}: {'på' if x.get('tillstand') == 'on' else 'av'}")
         rader.append(f"{r.get('rum')}: " + "; ".join(delar))
     return "\n".join(rader)
+
+
+# Round 7: words that say an action is done ("Fixat, ljuset är på där inne", "kökslamporna är släckta nu").
+BEKRAFTAT = re.compile(r"\b(fixat|klart|gjort|släckt\w*|släckte|tänt|tände|tänd[ae]|låst|låste|stängt|stängde|stängd|"
+                       r"påslag\w*|avstängd\w*|ändrat|ändrade|satt|satte|nu är (det|den|de|lampan|lamporna|ljuset))\b", re.I)
 
 
 def _ar_fel(res) -> bool:
@@ -444,6 +451,7 @@ class OpenAILive11Service(OpenAILiveService):
         # then take the words on the session timeline up to the delegation's offset (both are session ms), so two
         # delegations close together each get their own words (adversarial review 2026-11-28).
         t0 = time.monotonic()   # what Live says from now on counts as its acknowledgement (review r1)
+        self._deleg_t = (getattr(self, "_deleg_t", []) + [t0])[-20:]   # round 7: the turn line counts these
         await asyncio.sleep(_env_float("LIVE11_TEXT_VANTA_MS", 400.0) / 1000.0)
         text = self._ta_text(ev.get("offset_ms"))
         await self.delegering.skapad(did, text, self._kontext(), start_t=t0)
@@ -790,6 +798,7 @@ class OpenAILive11Service(OpenAILiveService):
             self._pre_task = None
         self._reply_open = False
         self._logga_strom("avbrutet")
+        self._logga_tur("avbrutet")
         if self._bjorn.strip():
             self._historik_bjorn("avbrutet")
         if self.on_motor_avbrott is not None:
@@ -807,6 +816,8 @@ class OpenAILive11Service(OpenAILiveService):
         text, self._anv_tur = self._anv_tur.strip(), ""
         self._sista_anv_tur = text
         if text:
+            self._tur_anv, self._tur_start_t = text, (self._tal_start_t or self._tal_slut_t or time.monotonic()) - 0.5
+        if text:
             self.historik = self.historik[-40:] + [{"roll": "user", "text": text, "status": "hort"}]
 
     def _historik_bjorn(self, status: str) -> None:
@@ -815,10 +826,45 @@ class OpenAILive11Service(OpenAILiveService):
             # Generated words. 'avbrutet' = the reply was cut; which of them were heard is not known exactly.
             self.historik = self.historik[-40:] + [{"roll": "assistant", "text": text, "status": status}]
 
+    def tur_typ(self, text: str) -> str:
+        """The local classification of the user's turn, for the turn line (round 7). Lock/alarm/garage/door first."""
+        from app import bana0
+        t = (text or "").strip()
+        if not t:
+            return "tom"
+        if self.SKYDDAT.search(t):
+            return "skyddat"
+        if self.HUS_ORDER.search(t) or bana0.komplett_kommando(t):
+            return "order"
+        if self.HUSFRAGA.search(t) or self.HUSORD.search(t):
+            return "las"
+        return "annat"
+
+    def _logga_tur(self, status: str) -> None:
+        """Round 7: one line per reply, so the rule "Live answers reads itself, never confirms an order without a
+        result" is measured in operation. No words: the type, counts and times only. bekraftelse_utan_resultat = an order
+        or a protected question whose reply says it is done while no delegation of this turn has given a result."""
+        start = getattr(self, "_tur_start_t", 0.0)
+        if not start or getattr(self, "_tur_loggad", 0.0) == self._spelstart_t:
+            return
+        self._tur_loggad = self._spelstart_t
+        typ = self.tur_typ(getattr(self, "_tur_anv", ""))
+        deleg = sum(1 for t in getattr(self, "_deleg_t", []) if t >= start)
+        egna = [u for u in self.delegering.uppdrag if u.start_t >= start]
+        resultat = [u for u in egna if u.slut_t is not None and u.slut_t <= time.monotonic() and u.status in ("klar", "fel")]
+        snabb = next((getattr(u, "snabb", "") for u in resultat if getattr(u, "snabb", "")), "-")
+        forsta = (self._spelstart_t - self._tal_slut_t) * 1000 if self._tal_slut_t and self._spelstart_t > self._tal_slut_t else -1
+        bekr = bool(typ in ("order", "skyddat") and not resultat and BEKRAFTAT.search(self._bjorn or ""))
+        logger.info(f"📈 live11 tur typ={typ} deleg={deleg} resultat={len(resultat)} snabb={snabb} forsta_ms={forsta:.0f} "
+                    f"bekraftelse_utan_resultat={'ja' if bekr else 'nej'} svar={status} rum={getattr(self._options, 'rum', '') or '-'}")
+        if bekr:
+            logger.warning(f"{self._spar} bekräftelse utan resultat: typ={typ} deleg={deleg} (mäts, rättas inte)")
+
     async def _end_reply_later(self):
         await super()._end_reply_later()
         if not self._reply_open:
             self._logga_strom("klart")
+            self._logga_tur("klart")
             if self._bjorn.strip():
                 self._historik_bjorn("klar")
 
