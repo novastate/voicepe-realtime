@@ -44,7 +44,10 @@ def _env_float(name: str, default: float) -> float:
 DUBBLETT_S = _env_float("LIVE11_DUBBLETT_S", 20.0)   # the same request again this soon is a retry, not a new order
 LANGSAM_S = _env_float("LIVE11_LANGSAM_S", 10.0)      # no result by then: one progress line, only if Live said nothing
 TAK_S = _env_float("LIVE11_BACKEND_TAK_S", 90.0)      # the whole backend answer, at most
-MAX_TECKEN = 1500                                     # what fits well inside one 500-token append
+# One append is at most 500 tokens. Measured 2026-11-29: hus_oversikt's raw JSON in 1500-char parts was refused 4 of
+# 5 times ("Context append text must not exceed 500 tokens"), and Live then guessed (22 degrees for 21.3). Swedish
+# prose is about 3-4 characters a token: 1000 characters plus the frame stays well under.
+MAX_TECKEN = 1000
 
 # Cancelling a task is an explicit order, not an interruption (TASK-02): "avbryt sökningen", "strunta i det",
 # "glöm det". "glöm inte hallen" is an addition, never a cancel (adversarial review 2026-11-28).
@@ -241,7 +244,7 @@ class Delegering:
     async def _till_live(self, typ: str, u: Optional[Uppdrag], content: str) -> None:
         did = u.delegation_id if (u is not None and u.gen == self.gen and u.delegation_id in self.kanda_ids) else None
         await self.skicka({"type": typ, "event_id": f"mb_{typ.split('.')[1]}_{next(self._ev)}",
-                           "delegation_id": did, "content": content[:MAX_TECKEN + 400]})
+                           "delegation_id": did, "content": content[:MAX_TECKEN + 300]})
 
     # --- the delegation -----------------------------------------------------------------------------------------------
 

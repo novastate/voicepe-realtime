@@ -93,6 +93,36 @@ _SPAR = "📈 live11"
 BACKCHANNEL = frozenset({"mm", "mmm", "mhm", "hm", "hmm", "ja", "jaa", "jo", "aa", "a", "okej", "ok", "precis", "japp"})
 
 
+def kompakt_hus(o: Dict[str, Any]) -> str:
+    """hus_oversikt as names and values only (no entity ids, no timestamps): about 1 KB instead of 6.9 KB of JSON, so it
+    fits Live's 500-token appends (round 7, 2026-11-29: the raw parts were refused and Live guessed)."""
+    las = str(o.get("fetched_at") or "")[11:16]
+    rader = [f"Husets läge{' läst ' + las if las else ''}. Rum som inte står här har inget tänt som översikten ser, och "
+             f"det finns inga andra mätare än de som står här."]
+    rum = o.get("rum") or []
+    if isinstance(rum, dict):
+        rum = [{"rum": k, **(v if isinstance(v, dict) else {})} for k, v in rum.items()]
+    for r in rum:
+        if not isinstance(r, dict):
+            continue
+        delar = []
+        lampor = [str(l.get("namn") or "") for l in r.get("tanda_lampor") or [] if isinstance(l, dict)]
+        delar.append("tänt: " + ", ".join(lampor) if lampor else "inget tänt")
+        for x in r.get("maters") or []:
+            if not isinstance(x, dict) or re.search(r"voltage|backup", str(x.get("namn") or ""), re.I):
+                continue
+            try:
+                varde = round(float(x.get("varde")), 1)
+            except (TypeError, ValueError):
+                varde = x.get("varde")
+            delar.append(f"{x.get('namn')} {varde} {x.get('enhet') or ''}".strip())
+        for x in r.get("dorrar_fonster") or []:
+            if isinstance(x, dict):
+                delar.append(f"{x.get('namn')}: {'på' if x.get('tillstand') == 'on' else 'av'}")
+        rader.append(f"{r.get('rum')}: " + "; ".join(delar))
+    return "\n".join(rader)
+
+
 def _ar_fel(res) -> bool:
     if isinstance(res, dict):
         return bool(res.get("error")) or res.get("utfall") in ("fel", "nekad")
@@ -567,7 +597,11 @@ class OpenAILive11Service(OpenAILiveService):
             # A guard's refusal ({"result": "..."}) or an error is no house data: Core takes it, as before.
             logger.info(f"{self._spar} snabbväg hus: inget husdata ({len(data)} tecken), till Core")
             return None
-        return Snabbsvar("hus", data)
+        try:
+            o = res if isinstance(res, dict) else json.loads(data)
+            return Snabbsvar("hus", kompakt_hus(o))
+        except Exception:
+            return Snabbsvar("hus", data)
 
     HUSORD = re.compile(r"\b(hus|huset|hem|hemma|hemmet|lampor|lampa|lamporna|tänt|läget|status|temperatur|varmt|öppet)\b",
                         re.I)

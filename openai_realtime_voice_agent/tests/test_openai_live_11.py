@@ -1004,7 +1004,11 @@ async def test_husets_lage_via_hus_oversikt_och_lang_data_som_tyst_kontext():
 
         async def hus_oversikt(params):
             anrop.append(params.arguments)
-            await params.result_callback({"rum": {"kontoret": {"lampor": ["taklampa på"], "temp": 21.5}}, "fyll": "x" * 3000})
+            await params.result_callback({"fetched_at": "2026-11-29T12:00:00+01:00", "rum": [
+                {"rum": f"rum{i}", "tanda_lampor": [{"entitet": f"light.l{i}", "namn": f"Lampa nummer {i} i taket"}],
+                 "maters": [{"namn": f"Temperatur rum{i}", "varde": "21.29", "enhet": "°C"}], "dorrar_fonster": []}
+                for i in range(25)] + [{"rum": "kontoret", "tanda_lampor": [{"namn": "taklampa"}], "maters": [],
+                                        "dorrar_fonster": []}]})
 
         s.register_function("comms__hus_oversikt", hus_oversikt)
         await s.vakna()
@@ -1013,7 +1017,9 @@ async def test_husets_lage_via_hus_oversikt_och_lang_data_som_tyst_kontext():
         assert be.fragor == [] and anrop == [{}]
         tankar = fake.of("session.thinking.append")
         assert len(tankar) >= 2 and all(t["delegation_id"] == "del_s" for t in tankar)
-        assert "kontoret" in tankar[0]["content"]
+        assert any("kontoret" in t["content"] for t in tankar)
+        assert all(len(t["content"]) <= 1300 and "light." not in t["content"] for t in tankar)   # compact, fits 500 tokens
+        assert "21.3 °C" in tankar[0]["content"]
         assert fake.of("session.commentary.append")[0]["content"].startswith("Husets läge finns i datan")
         await s.sova("klar")
 
