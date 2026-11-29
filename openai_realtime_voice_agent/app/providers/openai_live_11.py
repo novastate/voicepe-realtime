@@ -43,7 +43,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 
-from app.live_delegering import Delegering, Snabbsvar
+from app.live_delegering import Delegering, Snabbsvar, normalisera
 from app.providers.local_turns import LocalTurns
 from app.providers.openai_live import IN_RATE, OUT_RATE, OpenAILiveService, _env_float
 
@@ -99,8 +99,11 @@ def kompakt_hus(o: Dict[str, Any]) -> str:
     """hus_oversikt as names and values only (no entity ids, no timestamps): about 1 KB instead of 6.9 KB of JSON, so it
     fits Live's 500-token appends (round 7, 2026-11-29: the raw parts were refused and Live guessed)."""
     las = str(o.get("fetched_at") or "")[11:16]
-    rader = [f"Husets läge{' läst ' + las if las else ''}. Rum som inte står här har inget tänt som översikten ser, och "
-             f"det finns inga andra mätare än de som står här."]
+    visas, totalt = o.get("visas"), o.get("totalt")
+    alla = not (isinstance(visas, int) and isinstance(totalt, int) and visas < totalt)
+    rader = [f"Husets läge{' läst ' + las if las else ''}. Rum som inte står här har inget tänt som översikten ser"
+             + (", och det finns inga andra mätare än de som står här." if alla else
+                f". Översikten visar {visas} av {totalt} värden: det som inte står här är okänt, inte frånvarande.")]
     rum = o.get("rum") or []
     if isinstance(rum, dict):
         rum = [{"rum": k, **(v if isinstance(v, dict) else {})} for k, v in rum.items()]
@@ -125,9 +128,19 @@ def kompakt_hus(o: Dict[str, Any]) -> str:
     return "\n".join(rader)
 
 
-# Round 7: words that say an action is done ("Fixat, ljuset är på där inne", "kökslamporna är släckta nu").
-BEKRAFTAT = re.compile(r"\b(fixat|klart|gjort|släckt\w*|släckte|tänt|tände|tänd[ae]|låst|låste|stängt|stängde|stängd|"
-                       r"påslag\w*|avstängd\w*|ändrat|ändrade|satt|satte|nu är (det|den|de|lampan|lamporna|ljuset))\b", re.I)
+# Round 7: a reply that says an action is done ("Fixat, ljuset är på där inne", "kökslamporna är släckta nu"). Questions
+# and "om ..." clauses are no claim ("Ska jag tända?", "Jag kollar om det är tänt"); "Ja, klart, jag ordnar det" is none.
+BEKRAFTAT = re.compile(
+    r"(^|[.!]\s*)(fixat|klart|gjort|okej,? \w+ är)\b"
+    r"|\bjag (har )?(tänt|tände|släckt|släckte|låst|låste|stängt|stängde|ändrat|ändrade|satt|satte|startat|startade)\b"
+    r"|\b(är|blev) (nu )?(tänd|tänt|tända|släckt|släckta|låst|låsta|stängd|stängt|påslagen|påslaget|avstängd|avstängt|"
+    r"ändrad|ändrat)\b|\bnu är (det|den|de|lampan|lamporna|ljuset)\b|\bljuset är på\b", re.I)
+
+
+def bekraftar(svar: str) -> bool:
+    delar = [d for d in re.split(r"(?<=[.!?])\s+", svar or "") if d.strip() and not d.strip().endswith("?")]
+    text = re.sub(r"\b(om|ifall|huruvida)\b[^.!?]*", "", " ".join(delar))
+    return bool(BEKRAFTAT.search(text.strip()))
 
 
 def _ar_fel(res) -> bool:
@@ -843,20 +856,33 @@ class OpenAILive11Service(OpenAILiveService):
     def _logga_tur(self, status: str) -> None:
         """Round 7: one line per reply, so the rule "Live answers reads itself, never confirms an order without a
         result" is measured in operation. No words: the type, counts and times only. bekraftelse_utan_resultat = an order
-        or a protected question whose reply says it is done while no delegation of this turn has given a result."""
-        start = getattr(self, "_tur_start_t", 0.0)
-        if not start or getattr(self, "_tur_loggad", 0.0) == self._spelstart_t:
+        or a protected question whose reply says it is done while no delegation has given a successful result for it."""
+        if getattr(self, "_tur_loggad", 0.0) == self._spelstart_t:
             return
         self._tur_loggad = self._spelstart_t
-        typ = self.tur_typ(getattr(self, "_tur_anv", ""))
+        anv = self._anv_tur.strip() or getattr(self, "_tur_anv", "")   # words that came after the reply began count
+        start = getattr(self, "_tur_start_t", 0.0)
+        if self._tal_start_t and self._tal_start_t - 0.5 > start:
+            start = self._tal_start_t - 0.5   # a newer utterance than the one moved to the history (Opus r7)
+        if not start or not anv:
+            return
+        nr = getattr(self, "_tur_svar_nr", (0.0, 0))
+        nr = (start, nr[1] + 1 if nr[0] == start else 1)
+        self._tur_svar_nr = nr
+        typ = self.tur_typ(anv)
         deleg = sum(1 for t in getattr(self, "_deleg_t", []) if t >= start)
-        egna = [u for u in self.delegering.uppdrag if u.start_t >= start]
-        resultat = [u for u in egna if u.slut_t is not None and u.slut_t <= time.monotonic() and u.status in ("klar", "fel")]
-        snabb = next((getattr(u, "snabb", "") for u in resultat if getattr(u, "snabb", "")), "-")
-        forsta = (self._spelstart_t - self._tal_slut_t) * 1000 if self._tal_slut_t and self._spelstart_t > self._tal_slut_t else -1
-        bekr = bool(typ in ("order", "skyddat") and not resultat and BEKRAFTAT.search(self._bjorn or ""))
-        logger.info(f"📈 live11 tur typ={typ} deleg={deleg} resultat={len(resultat)} snabb={snabb} forsta_ms={forsta:.0f} "
-                    f"bekraftelse_utan_resultat={'ja' if bekr else 'nej'} svar={status} rum={getattr(self._options, 'rum', '') or '-'}")
+        nu = time.monotonic()
+        # This turn's operations, and one that finished just before it for the same words (a repeat is not run again).
+        egna = [u for u in self.delegering.uppdrag
+                if u.start_t >= start or (u.slut_t is not None and u.slut_t >= start - 20.0 and u.nyckel() == normalisera(anv))]
+        resultat = [u for u in egna if u.slut_t is not None and u.slut_t <= nu and u.status == "klar"]
+        snabb = next((u.snabb for u in resultat if u.snabb), "-")
+        forsta = ((self._spelstart_t - self._tal_slut_t) * 1000
+                  if nr[1] == 1 and self._tal_slut_t and self._spelstart_t > self._tal_slut_t else -1)
+        bekr = bool(typ in ("order", "skyddat") and not resultat and bekraftar(self._bjorn or ""))
+        logger.info(f"📈 live11 tur typ={typ} svar_nr={nr[1]} deleg={deleg} resultat={len(resultat)} snabb={snabb} "
+                    f"forsta_ms={forsta:.0f} bekraftelse_utan_resultat={'ja' if bekr else 'nej'} svar={status} "
+                    f"rum={getattr(self._options, 'rum', '') or '-'}")
         if bekr:
             logger.warning(f"{self._spar} bekräftelse utan resultat: typ={typ} deleg={deleg} (mäts, rättas inte)")
 

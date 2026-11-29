@@ -161,7 +161,7 @@ def aktionsrad(aktioner: List[Dict[str, Any]]) -> str:
     if not aktioner:
         return ""
     delar = []
-    for a in aktioner[:8]:
+    for a in sorted(aktioner, key=lambda a: str(a.get("utfall")) == "ok")[:8]:   # failures first: never cut off
         utfall = str(a.get("utfall") or "okänt")
         delar.append(f"{a.get('tool')}{' ' + str(a['target']) if a.get('target') else ''}: {UTFALL.get(utfall, 'okänt utfall (' + utfall + ')')}")
     return "Åtgärder som backend rapporterade: " + "; ".join(delar) + "."
@@ -373,8 +373,9 @@ class Delegering:
         return None
 
     def _svarstext(self, u: Uppdrag) -> str:
-        rad = aktionsrad(u.aktioner)
-        return citat((u.svar[:MAX_TECKEN] + ("\n" + rad if rad else "")).strip())
+        rad = aktionsrad(u.aktioner)[:500]
+        # The outcomes fit inside the cap: the answer is cut, never the list of what was done (Opus r7).
+        return citat((u.svar[:max(300, MAX_TECKEN - len(rad))] + ("\n" + rad if rad else "")).strip())
 
     async def _kor(self, u: Uppdrag) -> None:
         langsam = asyncio.get_running_loop().create_task(self._langsam(u))

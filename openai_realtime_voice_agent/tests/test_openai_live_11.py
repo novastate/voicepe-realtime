@@ -1421,3 +1421,32 @@ def test_turtyper():
     assert s.tur_typ("Släck i köket") == "order"
     assert s.tur_typ("Hur mår huset just nu") == "las"
     assert s.tur_typ("Berätta något kul") == "annat"
+
+
+def test_bekraftelseord_skiljer_pa_pastaende_och_kvittens():
+    """Opus r7: acknowledgements and questions are no claim that something is done."""
+    from app.providers.openai_live_11 import bekraftar
+    for ja in ("Fixat, ljuset är på där inne.", "Okej, kökslamporna är släckta nu.", "Jag har släckt i köket.",
+               "Nu är det tänt i vardagsrummet.", "Klart."):
+        assert bekraftar(ja), ja
+    for nej in ("Ja, klart, jag ordnar det.", "Ska jag tända lampan i köket?", "Jag kollar om det är tänt.",
+                "Jag ser till att det blir gjort.", "Mm, jag fixar det.", "Strax, jag ändrar."):
+        assert not bekraftar(nej), nej
+
+
+def test_misslyckad_delegering_ar_inget_resultat(caplog):
+    """Opus r7: a failed delegation followed by 'Fixat' is exactly the case to catch."""
+    from app.live_delegering import Uppdrag
+    s = _service("ws://x")
+    t0 = time.monotonic()
+    s._deleg_t = [t0]
+    s.delegering.uppdrag.append(Uppdrag(op=1, delegation_id="d", fraga="x", gen=s.delegering.gen, start_t=t0,
+                                        status="fel", slut_t=t0 + 0.1, text="Tänd i vardagsrummet"))
+    rad = _tur(s, "Tänd i vardagsrummet", "Fixat.", caplog)
+    assert "resultat=0" in rad and "bekraftelse_utan_resultat=ja" in rad
+
+
+def test_kompakt_hus_sager_nar_oversikten_ar_kortad():
+    from app.providers.openai_live_11 import kompakt_hus
+    t = kompakt_hus({"visas": 5, "totalt": 60, "rum": [{"rum": "Kök", "tanda_lampor": [], "maters": []}]})
+    assert "okänt" in t and "inga andra mätare" not in t
