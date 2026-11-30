@@ -206,3 +206,16 @@ def test_den_inbyggda_sjalen_laser_aldrig_upp_bara_panelen_gor_det():
     Den gamla meningen ('utan att någon uttryckligen bett om just det') sa att rösten fick låsa upp på begäran."""
     assert "bara på panelen eller i Hem-appen" in INBYGGD and "Lås aldrig upp" in INBYGGD
     assert "uttryckligen bett" not in INBYGGD
+
+
+LASMENINGEN = "Lås aldrig upp, larma aldrig av och öppna aldrig garaget härifrån: det görs bara på panelen eller i Hem-appen."
+
+
+def test_den_inbyggda_sjalen_ar_barbro_med_ordagrann_lasmening():
+    """raawr US-975 (Henrik 2026-11-30): Barbro ersätter Björn-personan. Reserven presenterar Barbro, bär ingen björn
+    och har låsmeningen ordagrant som Cores själ. En reserv utan meningen fälls (mutanten)."""
+    assert INBYGGD.startswith("Du är Barbro, husets assistent hemma hos Collin: varm, nyfiken och snabb")
+    assert LASMENINGEN in INBYGGD
+    for ord_ in ("Björn", "björn", "stubin", "djup stämma", "svär"):
+        assert ord_ not in INBYGGD, ord_
+    assert LASMENINGEN not in INBYGGD.replace(LASMENINGEN, "")
