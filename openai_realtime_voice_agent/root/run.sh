@@ -57,6 +57,7 @@ NOISE_REDUCTION=$(bashio::config 'noise_reduction')
 # --- 🏠 Home Assistant ---
 HA_API_URL=$(bashio::config 'ha_api_url')
 COMMS_NYCKEL=$(bashio::config 'comms_nyckel')
+ROST_HA_VAG=$(bashio::config 'rost_ha_vag')
 BANA0_STT=$(bashio::config 'bana0_stt')
 MCP_TOOL_ALLOWLIST=$(bashio::config 'mcp_tool_allowlist')
 OPENCLAW_URL=$(bashio::config 'openclaw_url')
@@ -80,6 +81,7 @@ fi
 
 # Export environment variables
 export OPENAI_API_KEY
+export ROST_HA_VAG
 export VOICE_PROVIDER
 export VOICE_PROVIDER_BACKUP
 export GEMINI_API_KEY

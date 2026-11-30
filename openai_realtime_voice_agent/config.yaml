@@ -163,6 +163,9 @@ options:
 
   ha_api_url: ""
   comms_nyckel: ""
+  # US-526: the road to the house. bada = HA's own MCP tools through comms' proxy plus comms' door (today).
+  # dorr = only comms' door. Stays bada until Henrik has said yes after the live test (AC-8).
+  rost_ha_vag: "bada"
   # Bana 0 (raawr US-016): the local Wyoming STT as host:port. When set, a
   # plain home command goes to HA's own agent (via raawr-comms) first and the
   # model answers only if HA did not handle it. Empty = off.
@@ -245,6 +248,7 @@ schema:
   male_only_tools: str
   ha_api_url: str
   comms_nyckel: password
+  rost_ha_vag: "list(bada|dorr)"
   bana0_stt: str
   mcp_tool_allowlist: str
   openclaw_url: str

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app import ha_api
+from app import ha_api, ha_vag
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,12 @@ def max_age_s() -> float:
 
 
 async def call_ha_tool(name: str, arguments: Optional[dict] = None, timeout: float = 8.0) -> Any:
-    """One HA MCP tool call through comms; returns the script's `result`."""
+    """One HA MCP tool call through comms; returns the script's `result`.
+
+    ROST_HA_VAG=dorr (US-526): this is the HA-MCP proxy road, which is shut then. The weather and calendar lines are
+    left out until comms' door has a read tool that gives the forecast; the model uses its tools for them."""
+    if ha_vag.dorr():
+        raise ha_vag.ProxyAv(f"{name}: HA-MCP-vägen är av (ROST_HA_VAG=dorr)")
     async with httpx.AsyncClient(timeout=timeout) as client:
         r = await client.post(
             ha_api.url("/mcp"),
