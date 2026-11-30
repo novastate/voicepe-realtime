@@ -210,6 +210,47 @@ class _MockKlient:
         return httpx.Response(200, json={}, request=httpx.Request("POST", url))
 
 
+def _spela_in(monkeypatch):
+    """Records every HTTP request the process tries to send and fails it at once (no network in the test)."""
+    sett = []
+
+    async def send(self, request, *a, **k):
+        sett.append((request.method, request.url.path))
+        raise httpx.ConnectError("no network in the test", request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    return sett
+
+
+async def _hel_start(miljo):
+    """The real start: both tool sources as initialize() builds them, then a session with the tool list fetched,
+    and the Idag refresh. Only the network is replaced."""
+    app = _bare_app("openai")
+    app.mcp_client = await app._starta_ha_klienter()
+    await _bygg(app)
+    await idag.Idag().refresh()
+    return app
+
+
+@pytest.mark.asyncio
+async def test_us526_ac4_en_hel_start_i_dorr_skickar_noll_anrop_mot_proxyvagen(miljo):
+    miljo.setenv("ROST_HA_VAG", "dorr")
+    sett = _spela_in(miljo)
+    app = await _hel_start(miljo)
+    assert isinstance(app.mcp_client, ha_vag.TomHaKlient)
+    assert sett, "inspelningen ser anrop (annars bevisar noll ingenting)"
+    assert [x for x in sett if x[1].endswith("/api/mcp")] == [], f"proxyvägen nåddes: {sett}"
+    assert any(x[1].endswith("/kontoret/mcp") for x in sett), f"dörren nåddes inte: {sett}"
+
+
+@pytest.mark.asyncio
+async def test_us526_ac4_samma_start_i_bada_nar_proxyvagen(miljo):
+    sett = _spela_in(miljo)
+    app = await _hel_start(miljo)
+    assert not isinstance(app.mcp_client, ha_vag.TomHaKlient)
+    assert any(x[1].endswith("/api/mcp") for x in sett), f"kontrollfallet: bada ska nå proxyvägen: {sett}"
+
+
 @pytest.mark.asyncio
 async def test_us526_ac4_i_bada_gar_idag_fortfarande_mot_proxyvagen(miljo):
     sett = []

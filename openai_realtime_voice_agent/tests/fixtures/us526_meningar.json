@@ -1,5 +1,5 @@
 {
- "kalla": "US-526 AC-3: 25 meningar (15 som ska göra något, 10 som inte ska)",
+ "kalla": "US-526 AC-3: 25 meningar (15 som ska göra något, 10 som inte ska) (listan är skriven av byggaren, inte hämtad ur journalen; MB godkänner den)",
  "meningar": [
   {
    "mening": "tänd köket",
@@ -179,6 +179,37 @@
    "argument": {
     "rum": "koket",
     "vad": "Kent"
+   },
+   "ha_anrop": null
+  },
+  {
+   "mening": "nästa låt",
+   "vag": "dorr",
+   "verktyg": "media_styr",
+   "argument": {
+    "rum": "koket",
+    "atgard": "nasta"
+   },
+   "ha_anrop": null
+  },
+  {
+   "mening": "sätt volymen på 30",
+   "vag": "dorr",
+   "verktyg": "media_styr",
+   "argument": {
+    "rum": "koket",
+    "atgard": "volym",
+    "niva": 30
+   },
+   "ha_anrop": null
+  },
+  {
+   "mening": "stäng av musiken",
+   "vag": "dorr",
+   "verktyg": "media_styr",
+   "argument": {
+    "rum": "koket",
+    "atgard": "stopp"
    },
    "ha_anrop": null
   },
