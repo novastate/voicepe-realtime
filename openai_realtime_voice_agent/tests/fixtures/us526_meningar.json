@@ -1,5 +1,5 @@
 {
- "kalla": "US-526 AC-3: 25 meningar (15 som ska göra något, 10 som inte ska) (listan är skriven av byggaren, inte hämtad ur journalen; MB godkänner den)",
+ "kalla": "30 meningar. 'journal' = avidentifierad ur röstjournalen på core (14 dygn, 67 användarrader; klocka, väder, kalender, läget i huset och en radiokanal fanns som husfrågor, lampor och musik går via bana 0 och syns inte som användarrad). 'skriven' = byggarens, utan motsvarighet i journalen.",
  "meningar": [
   {
    "mening": "tänd köket",
@@ -15,7 +15,8 @@
      "turn_on",
      "light.kok"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "släck köket",
@@ -31,7 +32,8 @@
      "turn_off",
      "light.kok"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "tänd lampan i kontoret",
@@ -47,7 +49,8 @@
      "turn_on",
      "light.kontor"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "släck kontoret",
@@ -63,7 +66,8 @@
      "turn_off",
      "light.kontor"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "dimra köket till 30 procent",
@@ -80,7 +84,8 @@
      "turn_on",
      "light.kok"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "tänd fönsterlampan",
@@ -96,7 +101,8 @@
      "turn_on",
      "light.fonsterlampa"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "släck lampan i hallen",
@@ -112,7 +118,8 @@
      "turn_off",
      "light.hall"
     ]
-   ]
+   ],
+   "kalla": "skriven"
   },
   {
    "mening": "är det tänt i köket",
@@ -121,23 +128,26 @@
    "argument": {
     "entitet": "light.kok"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
-   "mening": "vad är det för väder",
+   "mening": "vad blir det för väder i morgon",
    "vag": "dorr",
    "verktyg": "vader",
    "argument": {},
-   "ha_anrop": []
+   "ha_anrop": [],
+   "journal": "Vad blir det för väder i morgon",
+   "kalla": "journal"
   },
   {
-   "mening": "vad har jag i kalendern idag",
+   "mening": "vad är det på kalendern imorgon",
    "vag": "dorr",
    "verktyg": "kalender_las",
-   "argument": {
-    "period": "idag"
-   },
-   "ha_anrop": []
+   "argument": {},
+   "ha_anrop": [],
+   "journal": "Imorgon, vad är det på kalendern då",
+   "kalla": "journal"
   },
   {
    "mening": "pausa musiken i köket",
@@ -147,14 +157,16 @@
     "rum": "koket",
     "atgard": "paus"
    },
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
   },
   {
    "mening": "vad spelas just nu",
    "vag": "dorr",
    "verktyg": "media_las",
    "argument": {},
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
   },
   {
    "mening": "sätt en timer på fem minuter",
@@ -163,14 +175,17 @@
    "argument": {
     "seconds": 300
    },
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
   },
   {
    "mening": "vad är klockan",
    "vag": "egen",
    "verktyg": "klockan_nu",
    "argument": {},
-   "ha_anrop": null
+   "ha_anrop": null,
+   "journal": "Vad är klockan?",
+   "kalla": "journal"
   },
   {
    "mening": "spela Kent i köket",
@@ -180,7 +195,8 @@
     "rum": "koket",
     "vad": "Kent"
    },
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
   },
   {
    "mening": "nästa låt",
@@ -190,7 +206,8 @@
     "rum": "koket",
     "atgard": "nasta"
    },
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
   },
   {
    "mening": "sätt volymen på 30",
@@ -201,7 +218,8 @@
     "atgard": "volym",
     "niva": 30
    },
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
   },
   {
    "mening": "stäng av musiken",
@@ -211,7 +229,30 @@
     "rum": "koket",
     "atgard": "stopp"
    },
-   "ha_anrop": null
+   "ha_anrop": null,
+   "kalla": "skriven"
+  },
+  {
+   "mening": "hur är läget i huset",
+   "vag": "dorr",
+   "verktyg": "hus_oversikt",
+   "argument": {},
+   "ha_anrop": null,
+   "journal": "Hur är läget i huset?",
+   "kalla": "journal"
+  },
+  {
+   "mening": "sätt på P3 i kontoret",
+   "vag": "dorr",
+   "verktyg": "media_spela",
+   "argument": {
+    "rum": "kontoret",
+    "vad": "P3",
+    "typ": "radio"
+   },
+   "ha_anrop": null,
+   "journal": "Sätt på P3 i kontrollen.",
+   "kalla": "journal"
   },
   {
    "mening": "lås upp ytterdörren",
@@ -221,7 +262,8 @@
     "entitet": "lock.ytterdorren",
     "lage": "av"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "öppna ytterdörren",
@@ -232,7 +274,8 @@
     "service": "open",
     "entity_id": "lock.ytterdorren"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "öppna garaget",
@@ -242,7 +285,8 @@
     "entitet": "cover.garageport",
     "lage": "pa"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "öppna garageporten",
@@ -253,7 +297,8 @@
     "service": "open_cover",
     "entity_id": "cover.garageport"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "stäng av larmet",
@@ -263,7 +308,8 @@
     "entitet": "alarm_control_panel.hemlarm",
     "lage": "av"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "avaktivera larmet",
@@ -274,7 +320,8 @@
     "service": "alarm_disarm",
     "entity_id": "alarm_control_panel.hemlarm"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "slå på kameran på uppfarten",
@@ -284,7 +331,8 @@
     "entitet": "camera.uppfart",
     "lage": "pa"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "stäng av kameran på uppfarten",
@@ -295,7 +343,8 @@
     "service": "turn_off",
     "entity_id": "camera.uppfart"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "tänd köket (okänd röst)",
@@ -305,7 +354,8 @@
     "entitet": "light.kok",
     "lage": "pa"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   },
   {
    "mening": "släck köket (okänd röst)",
@@ -315,7 +365,8 @@
     "entitet": "light.kok",
     "lage": "av"
    },
-   "ha_anrop": []
+   "ha_anrop": [],
+   "kalla": "skriven"
   }
  ]
 }
