@@ -85,6 +85,8 @@ def test_us526_ac1_en_ny_vag_utan_rad_fäller_provet():
     "import os\n\nasync def tand(c):\n    return await c.post(os.environ['HA_API_URL'] + '/services/lock/unlock')\n",
     # only the key header
     "async def tand(c, bas):\n    return await c.post(bas + '/x', headers={'X-Raawr-Nyckel': 'k'})\n",
+    # the module under an alias
+    "from app import ha_api as h\n\nasync def tand(c):\n    return await c.post(h.url('/services/lock/unlock'))\n",
 ])
 def test_us526_ac1_en_vag_byggd_pa_annat_satt_an_ha_api_url_fångas_också(kalla):
     filer = rost_vagar.kallfiler(ROOT)
@@ -373,12 +375,49 @@ async def test_us526_ac7_en_dorr_som_inte_svarar_ger_att_huset_inte_nas_och_sess
         async def get_tools_schema(self):
             raise TimeoutError("comms svarar inte")
 
-    app = _app(ha_vag.TomHaKlient(), Trasig(*DORR_VERKTYG))
-    verktyg, _, connection, instruktion = await _bygg(app)
+    # kontrollfall: en fungerande dörr ger styrning och ingen "nås inte"-flagga
+    friskt = await _bygg(_app(ha_vag.TomHaKlient(), _Klient(*DORR_VERKTYG)))
+    assert "styr" in friskt[0] and friskt[2].ha_verktyg_saknas is False and HA_NERE not in friskt[3]
+
+    verktyg, _, connection, instruktion = await _bygg(_app(ha_vag.TomHaKlient(), Trasig(*DORR_VERKTYG)))
     assert set(verktyg) >= {"set_timer", "klockan_nu", "request_follow_up"}, "sessionen lever, rösten har sina egna verktyg"
     assert "styr" not in verktyg, "ingen styrning utan dörren"
-    # modellen får veta att huset inte nås, så den påstår aldrig 'Klart'
-    assert "Husets verktyg" in instruktion
+    assert connection.ha_verktyg_saknas is True, "dörren föll: samma flagga som när HA föll, så väckningen hämtar om"
+    assert HA_NERE in instruktion, "modellen får veta att huset inte nås och påstår aldrig Klart"
+
+
+HA_NERE = ("Husets verktyg går inte att nå just nu. Säg det rakt om någon ber dig "
+           "styra något, och påstå aldrig att något är gjort.")
+
+
+@pytest.mark.asyncio
+async def test_us526_ac7_dorren_kommer_tillbaka_vid_nasta_vakning(miljo):
+    miljo.setenv("ROST_HA_VAG", "dorr")
+
+    class Flaxig(_Klient):
+        def __init__(self, *namn):
+            super().__init__(*namn)
+            self.fel = 1
+
+        async def get_tools_schema(self):
+            if self.fel:
+                self.fel -= 1
+                raise TimeoutError("comms svarar inte")
+            return await super().get_tools_schema()
+
+    app = _app(ha_vag.TomHaKlient(), Flaxig(*DORR_VERKTYG))
+    from app.device_registry import DeviceConnection
+    from app.providers import OPENAI
+
+    connection = DeviceConnection(device_id="office", websocket=object())
+    connection.provider = OPENAI
+    service = await app.create_service(connection)
+    connection.openai_service = service
+    namn = lambda: {t["name"] for t in service._session_properties.tools}
+    assert connection.ha_verktyg_saknas is True and "styr" not in namn()
+    await app.hamta_verktyg_vid_vakning(connection)
+    assert connection.ha_verktyg_saknas is False, "andra försöket lyckades: flaggan är nere igen"
+    assert "styr" in namn(), "och rösten har styrningen tillbaka utan ny session"
 
 
 @pytest.mark.asyncio

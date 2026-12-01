@@ -1278,12 +1278,19 @@ class Application:
             return ha
         from pipecat.adapters.schemas.tools_schema import ToolsSchema
 
+        # ROST_HA_VAG=dorr (US-526): the door is the only tool source, so a door that fails is a failed fetch (the
+        # session then says the house is out of reach and the wake refetch tries again), not "HA's tools only".
+        bara_dorr = isinstance(self.mcp_client, ha_vag.TomHaKlient)
         if timeout <= 0:
+            if bara_dorr:
+                raise TimeoutError("no time left of the tool-list deadline")
             logger.warning("⚠️ comms MCP door: no time left of the tool-list deadline — HA's tools only this time")
             return ha
         try:
             dorr = await asyncio.wait_for(self.dorr_client.get_tools_schema(), timeout=timeout)
         except Exception as e:
+            if bara_dorr:
+                raise
             logger.warning(f"⚠️ comms MCP door: no tool list ({e!r}) — HA's tools only this time")
             return ha
         har = {f.name for f in ha.standard_tools}
