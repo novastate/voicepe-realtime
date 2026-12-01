@@ -78,6 +78,21 @@ def test_us526_ac1_en_ny_vag_utan_rad_fäller_provet():
     assert fel == ["app/ny_vag.py: en väg till HA/comms utan rad i tabellen"]
 
 
+@pytest.mark.parametrize("kalla", [
+    # the helper imported by name instead of `ha_api.url(`
+    "from app.ha_api import url, headers\n\nasync def tand(c):\n    return await c.post(url('/services/lock/unlock'), headers=headers())\n",
+    # the raw settings, no helper at all
+    "import os\n\nasync def tand(c):\n    return await c.post(os.environ['HA_API_URL'] + '/services/lock/unlock')\n",
+    # only the key header
+    "async def tand(c, bas):\n    return await c.post(bas + '/x', headers={'X-Raawr-Nyckel': 'k'})\n",
+])
+def test_us526_ac1_en_vag_byggd_pa_annat_satt_an_ha_api_url_fångas_också(kalla):
+    filer = rost_vagar.kallfiler(ROOT)
+    filer["app/ny_vag.py"] = kalla
+    fel = rost_vagar.kontrollera(filer, _tabell())
+    assert fel == ["app/ny_vag.py: en väg till HA/comms utan rad i tabellen"]
+
+
 def test_us526_ac1_en_skrivning_som_tabellen_kallar_lasning_fäller_provet():
     filer = rost_vagar.kallfiler(ROOT)
     filer["app/ny_vag.py"] = "from app import ha_api\n\nasync def tand(c):\n    return await c.post(ha_api.url('/services/light/turn_on'), json={})\n"

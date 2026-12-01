@@ -9,7 +9,9 @@ import re
 from typing import Dict, List, Set
 
 SKRIV_METODER = {"post", "put", "delete", "patch"}
-ROAD_RE = re.compile(r"ha_api\.(url|base)\(")
+# A road is any way to build a request to comms/HA: the helper's url/base/headers (as `ha_api.url(` or imported by name),
+# the raw settings (HA_API_URL, COMMS_NYCKEL, the key header) and the outside-agent address (OPENCLAW_URL).
+ROAD_RE = re.compile(r"ha_api\.(url|base|headers)\b|from\s+app\.ha_api\s+import|from\s+\.ha_api\s+import|HA_API_URL|COMMS_NYCKEL|X-Raawr-Nyckel|OPENCLAW_URL")
 TJANST_RE = re.compile(r"\b(HomeAssistantMCPService|CommsDoorMCPService)\b")
 
 

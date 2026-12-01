@@ -27,6 +27,7 @@ Kolumnen Klass är `las` eller `skriv` enligt koden; en rad som börjar på `skr
 | app/core_strom.py | `POST <comms>/fraga` som ström (`fraga_core`) | Comms eget | skriv | Går inte till HA. Kunskapsvägen under `EN_HJARNA` |
 | app/bjorn_karna.py | `GET <comms>/bjorn` (Björns själ och rösttillägg) | Comms eget | las | Går inte till HA |
 | app/skills.py | `GET <comms>/skills` (skillkatalogen) | Comms eget | las | Går inte till HA. `dorr` kräver `ROST_SKILLS=b` eller `c` |
+| app/openclaw_tool.py | `POST <OPENCLAW_URL>` (`ask_openclaw` och `recall`) mot en extern agent | extern agent, inte Comms | skriv | Av som standard (`OPENCLAW_URL` tom). Går inte via Comms och add-onet har ingen HA-nyckel, men vad agenten når i huset kan inte bedömas från det här repot. Påverkas inte av `dorr`. Kvarvarande väg utanför Comms, se avsnittet nedan |
 
 ## Röstens egna verktyg (rör aldrig huset)
 
@@ -40,4 +41,4 @@ Kolumnen Klass är `las` eller `skriv` enligt koden; en rad som börjar på `skr
 
 ## Kvarvarande direkta skrivvägar i `dorr`
 
-`dorr` stänger HA:s MCP-proxy. Fyra smala skrivvägar mot Comms `/api/*` finns kvar oförändrade: `app/timers.py`, `app/enrollment.py` (röstens egen ringningsbrytare), `app/ha_sensors.py` (add-onets egna sensorer) och `app/play_media_tool.py` (musik i huset), samt bana 0 (`app/bana0.py`, US-962). De går genom Comms allowlist i `provaKontoret` med regelboken per kanal och roll, men inte genom dörrens verktyg eller `haGenomkoppling`. Storyns Scope punkt 2 ("allt rösten gör med huset går genom dörren och genomkopplingen") är därför inte uppfyllt för dem. Beslutet om de ska flyttas eller godtas som de är ligger hos MB och tas före steg 3 (öppen punkt i US-526).
+`dorr` stänger HA:s MCP-proxy. Fyra smala skrivvägar mot Comms `/api/*` finns kvar oförändrade: `app/timers.py`, `app/enrollment.py` (röstens egen ringningsbrytare), `app/ha_sensors.py` (add-onets egna sensorer) och `app/play_media_tool.py` (musik i huset), samt bana 0 (`app/bana0.py`, US-962). Dessutom `ask_openclaw` (`app/openclaw_tool.py`), som går till en extern agent och inte via Comms alls (av som standard). De går genom Comms allowlist i `provaKontoret` med regelboken per kanal och roll, men inte genom dörrens verktyg eller `haGenomkoppling`. Storyns Scope punkt 2 ("allt rösten gör med huset går genom dörren och genomkopplingen") är därför inte uppfyllt för dem. Beslutet om de ska flyttas eller godtas som de är ligger hos MB och tas före steg 3 (öppen punkt i US-526).
