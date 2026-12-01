@@ -206,3 +206,36 @@ def test_den_inbyggda_sjalen_laser_aldrig_upp_bara_panelen_gor_det():
     Den gamla meningen ('utan att någon uttryckligen bett om just det') sa att rösten fick låsa upp på begäran."""
     assert "bara på panelen eller i Hem-appen" in INBYGGD and "Lås aldrig upp" in INBYGGD
     assert "uttryckligen bett" not in INBYGGD
+
+
+LASMENINGEN = "Lås aldrig upp, larma aldrig av och öppna aldrig garaget härifrån: det görs bara på panelen eller i Hem-appen."
+
+
+def test_den_inbyggda_sjalen_ar_barbro_med_ordagrann_lasmening():
+    """raawr US-975 (Henrik 2026-11-30): Barbro ersätter Björn-personan. Reserven presenterar Barbro, bär ingen björn
+    och har låsmeningen ordagrant som Cores själ. En reserv utan meningen fälls (mutanten)."""
+    # Facit: samma literal står i raawr Core-provet US-975 (RESERV_FACIT); en kopia som glider isär fäller sin egen svit.
+    assert INBYGGD == RESERV_FACIT
+    assert _brott(INBYGGD) == []
+    # mutanter av den riktiga texten fälls av samma kontroll
+    assert _brott(INBYGGD.replace(LASMENINGEN, "")) == ["låsmeningen saknas"]
+    assert "inte Barbro" in _brott(INBYGGD.replace("Du är Barbro", "Du är Björn"))
+
+
+RESERV_FACIT = (
+    "Du är Barbro, husets assistent hemma hos Collin: varm, nyfiken och snabb, med stenkoll på huset och familjen. "
+    "Svara alltid på svenska, mjukt och naturligt, utan emojis. Konkret svar först. Vet du inte, säg det ärligt och hitta aldrig på värden. "
+    "Fjäska aldrig. Lås aldrig upp, larma aldrig av och öppna aldrig garaget härifrån: det görs bara på panelen eller i Hem-appen."
+)
+
+
+def _brott(text):
+    fel = []
+    if not text.startswith("Du är Barbro"):
+        fel.append("inte Barbro")
+    if LASMENINGEN not in text:
+        fel.append("låsmeningen saknas")
+    for ord_ in ("Björn", "björn", "stubin", "djup stämma", "svär"):
+        if ord_ in text:
+            fel.append(ord_)
+    return fel
