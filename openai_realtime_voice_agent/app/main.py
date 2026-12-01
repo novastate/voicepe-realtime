@@ -24,6 +24,7 @@ from app.core_strom import (
 from app.klockan import klipp_paa as klockan_klipp_paa
 from app import bjorn_karna
 from app import skills
+from app import ha_vag
 from app.mcp_service import CommsDoorMCPService, HomeAssistantMCPService
 from app.phase_emitter import TurnLiveness
 from app.idag import Idag
@@ -568,26 +569,7 @@ class Application:
         if not openai_api_key:
             raise ValueError("OPENAI_API_KEY environment variable is required")
         
-        # Initialize Home Assistant MCP Service
-        mcp_client = None
-        try:
-            if ha_api.configured():
-                logger.info("Loading Home Assistant MCP tools...")
-                self.mcp_service = HomeAssistantMCPService()
-                mcp_client = await self.mcp_service.initialize()
-                logger.info("✅ Home Assistant MCP Client initialized")
-            else:
-                logger.warning("⚠️ HA_API_URL or COMMS_NYCKEL not set, skipping Home Assistant MCP integration")
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to initialize Home Assistant MCP Client: {e}")
-        
-        # comms' own MCP door (raawr US-021): a second, dynamic tool source, off unless COMMS_MCP_DORR=1.
-        self.dorr_client = None
-        try:
-            if ha_api.configured():
-                self.dorr_client = await CommsDoorMCPService().initialize()
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to initialize the comms MCP door client: {e}")
+        mcp_client = await self._starta_ha_klienter()
 
         # Initialize audio recording before the handler so its pipeline can
         # grant exactly one connection ownership of the shared file recorder.
@@ -812,6 +794,45 @@ class Application:
 
         logger.info("✅ Application initialized - ready to accept WebSocket connections")
     
+    async def _starta_ha_klienter(self):
+        """The two tool sources: HA's own MCP tools through comms' proxy, and comms' own MCP door (raawr US-021).
+
+        ROST_HA_VAG=bada (default, today): both. ROST_HA_VAG=dorr (US-526): only the door; `HomeAssistantMCPService`
+        is never built and the HA client is an empty stand-in. Without a door `dorr` falls back to `bada`, loudly,
+        because the speaker would otherwise have no way to the house. Returns the client that stands where HA's stood.
+        """
+        # comms' own MCP door: a second, dynamic tool source, off unless COMMS_MCP_DORR=1.
+        self.dorr_client = None
+        try:
+            if ha_api.configured():
+                self.dorr_client = await CommsDoorMCPService().initialize()
+        except Exception as e:
+            logger.warning(f"⚠️ Failed to initialize the comms MCP door client: {e}")
+
+        if ha_vag.dorr():
+            if self.dorr_client is not None and skills.lage():
+                logger.info("ROST_HA_VAG=dorr: HA's own MCP tools are not loaded, only comms' door (US-526)")
+                return ha_vag.TomHaKlient()
+            # Without the door there is no road to the house; without ROST_SKILLS=b|c the speaker would be offered
+            # only the door's old eight tools (no `styr`). Either way `bada` is the safe road.
+            logger.error("❌ ROST_HA_VAG=dorr needs comms' MCP door (COMMS_MCP_DORR=1) and ROST_SKILLS=b|c "
+                         f"(door: {'on' if self.dorr_client is not None else 'off'}, skills: {skills.lage() or 'off'}): "
+                         "falling back to the old road (bada) for this run")
+            os.environ["ROST_HA_VAG"] = "bada"
+
+        mcp_client = None
+        try:
+            if ha_api.configured():
+                logger.info("Loading Home Assistant MCP tools...")
+                self.mcp_service = HomeAssistantMCPService()
+                mcp_client = await self.mcp_service.initialize()
+                logger.info("✅ Home Assistant MCP Client initialized")
+            else:
+                logger.warning("⚠️ HA_API_URL or COMMS_NYCKEL not set, skipping Home Assistant MCP integration")
+        except Exception as e:
+            logger.warning(f"⚠️ Failed to initialize Home Assistant MCP Client: {e}")
+        return mcp_client
+
     def _update_session_activity(self):
         """Update session activity timestamp (called by SessionActivityTracker)."""
         pass
@@ -1257,12 +1278,19 @@ class Application:
             return ha
         from pipecat.adapters.schemas.tools_schema import ToolsSchema
 
+        # ROST_HA_VAG=dorr (US-526): the door is the only tool source, so a door that fails is a failed fetch (the
+        # session then says the house is out of reach and the wake refetch tries again), not "HA's tools only".
+        bara_dorr = isinstance(self.mcp_client, ha_vag.TomHaKlient)
         if timeout <= 0:
+            if bara_dorr:
+                raise TimeoutError("no time left of the tool-list deadline")
             logger.warning("⚠️ comms MCP door: no time left of the tool-list deadline — HA's tools only this time")
             return ha
         try:
             dorr = await asyncio.wait_for(self.dorr_client.get_tools_schema(), timeout=timeout)
         except Exception as e:
+            if bara_dorr:
+                raise
             logger.warning(f"⚠️ comms MCP door: no tool list ({e!r}) — HA's tools only this time")
             return ha
         har = {f.name for f in ha.standard_tools}

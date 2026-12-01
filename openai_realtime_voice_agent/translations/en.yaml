@@ -173,6 +173,10 @@ configuration:
     description: >-
       The key raawr-comms handed this add-on (COMMS_KONTORET_NYCKEL in comms'
       environment). Not a Home Assistant token.
+  rost_ha_vag:
+    name: "🏠 Home Assistant · road to the house"
+    description: >-
+      bada = HA's own MCP tools through comms' proxy plus comms' own door (today). dorr = only comms' own door, judged by the rule book. Stays bada until the live test in the office is approved. Back out by setting bada and restarting.
   bana0_stt:
     name: "🏠 Home Assistant · Fast path STT (bana 0)"
     description: >-
