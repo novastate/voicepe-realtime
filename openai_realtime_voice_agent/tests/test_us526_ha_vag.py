@@ -160,6 +160,29 @@ async def test_us526_ac3_varje_mening_har_ett_verktyg_att_ga_till_i_bada_och_dor
                 assert "ha_tjanst" not in verktyg and "hus_styr" not in verktyg and "hass_call_service" not in verktyg, (namn, m["mening"])
 
 
+@pytest.mark.asyncio
+async def test_us526_ac3_tom_ha_klient_listar_och_registrerar_inga_verktyg():
+    k = ha_vag.TomHaKlient()
+    assert (await k.get_tools_schema()).standard_tools == []
+    registrerat = []
+
+    class S:
+        def register_function(self, *a, **kw):
+            registrerat.append(a)
+
+    await k.register_tools_schema(_schema("HassTurnOn"), S())
+    assert registrerat == []
+
+
+def test_us526_ac3_nej_raderna_ar_inte_lampor():
+    # en nej-rad får inte vara en tillåten lampa bara för att den heter styr
+    for m in MENINGAR:
+        if m["vag"] in ("nej", "okand") and m["verktyg"] == "styr" and m["vag"] == "nej":
+            assert not m["argument"]["entitet"].startswith("light."), m["mening"]
+        if m["vag"] == "nej":
+            assert m["ha_anrop"] == [], m["mening"]
+
+
 def test_us526_ac3_listan_har_tjugofem_meningar_varav_tio_som_inte_ska_gora_nagot():
     assert len(MENINGAR) >= 25
     assert sum(1 for m in MENINGAR if m["vag"] in ("nej", "okand")) >= 10
@@ -314,13 +337,23 @@ def _standard_ok(standard: str, beslut_finns: bool) -> bool:
     return standard == "bada" or beslut_finns
 
 
+def _run_sh_standard(run: str) -> str:
+    """What run.sh gives the add-on: the option's value, exported, and no other assignment to ROST_HA_VAG (quoted or not)."""
+    rader = [r.strip() for r in run.splitlines() if not r.strip().startswith("#")]
+    tilldelningar = [r for r in rader if re.match(r"(export\s+)?ROST_HA_VAG\s*=", r)]
+    exporterad = any(re.fullmatch(r"export\s+ROST_HA_VAG", r) for r in rader)
+    if tilldelningar == ["ROST_HA_VAG=$(bashio::config 'rost_ha_vag')"] and exporterad:
+        return "bada"  # the add-on option decides, and its committed value is checked from config.yaml
+    return "dorr"
+
+
 def _committade_standardvarden():
     config = yaml.safe_load((ROOT / "config.yaml").read_text())
     run = (ROOT / "root" / "run.sh").read_text()
     return {
         "config.yaml options": config["options"]["rost_ha_vag"],
         "ha_vag.STANDARD": ha_vag.STANDARD,
-        "run.sh": "bada" if "ROST_HA_VAG=$(bashio::config 'rost_ha_vag')" in run and "ROST_HA_VAG=dorr" not in run else "dorr",
+        "run.sh": _run_sh_standard(run),
     }
 
 

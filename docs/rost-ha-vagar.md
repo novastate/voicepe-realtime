@@ -42,3 +42,7 @@ Kolumnen Klass är `las` eller `skriv` enligt koden; en rad som börjar på `skr
 ## Kvarvarande direkta skrivvägar i `dorr`
 
 `dorr` stänger HA:s MCP-proxy. Fyra smala skrivvägar mot Comms `/api/*` finns kvar oförändrade: `app/timers.py`, `app/enrollment.py` (röstens egen ringningsbrytare), `app/ha_sensors.py` (add-onets egna sensorer) och `app/play_media_tool.py` (musik i huset), samt bana 0 (`app/bana0.py`, US-962). Dessutom `ask_openclaw` (`app/openclaw_tool.py`), som går till en extern agent och inte via Comms alls (av som standard). De går genom Comms allowlist i `provaKontoret` med regelboken per kanal och roll, men inte genom dörrens verktyg eller `haGenomkoppling`. Storyns Scope punkt 2 ("allt rösten gör med huset går genom dörren och genomkopplingen") är därför inte uppfyllt för dem. MB-beslut 2026-12-01: godtas oförändrade i S6, kända gränser och underlag för S8.
+
+## Så styrs omkopplaren i drift
+
+I drift kör rösten som systemd-tjänsten `raawr-rostagent` på core (`EnvironmentFile=/etc/raawr-rostagent.env`, `python -m app.main`), inte som Home Assistant-tillägg. `config.yaml` och `run.sh` gäller bara tillägget. På core avgör därför miljön: finns ingen rad `ROST_HA_VAG` i `/etc/raawr-rostagent.env` gäller kodens standard (`ha_vag.STANDARD`, `bada`). Att byta till `dorr`, och tillbaka, är en rad i den filen plus omstart av tjänsten (görs av Rolle på MB:s begäran). Läses vid start, inte per session.
