@@ -68,6 +68,81 @@ def tur_utan_vackning(sedan_idle_s: float, sedan_vakning_s: float, grans_s: "flo
 TUR_TEXT_VANTA_S = 1.0   # GEMINI_EGEN_TUR: a tool call just after an interruption waits this long for the engine's own text of the turn
 
 
+def koppla_live11(service, connection, phase_emitter, serializer) -> None:
+    """VOICE_PROVIDER=openai_live_11: Live runs the conversation; what stays ours is the same as under GEMINI_EGEN_TUR.
+
+    - The room is not sent when nobody woke him and no reply is recent (silence is sent instead: the stream stays
+      continuous, OPS-01).
+    - The device's phase while he replies, and the interruption mark the echo guard reads.
+    - The echo guard on delegations (TASK-03): a request that sounds like his own last reply, or unclear speech right
+      after an interruption, is not handed to Core (eko_vakt.veto_verktyg, the same rule the tools have elsewhere).
+    """
+    def _vaken() -> bool:
+        sedan_idle = time.monotonic() - phase_emitter.idle_since if getattr(phase_emitter, "idle_since", 0.0) else -1.0
+        rec = getattr(connection, "recovery", None)
+        sedan_vakning = time.monotonic() - rec._last_wake if rec is not None else 0.0
+        return not tur_utan_vackning(sedan_idle, sedan_vakning, None, serializer.sedan_svar())
+
+    def _motor_avbrott() -> None:
+        connection.barge_in_t = time.monotonic()
+        connection.barge_tur = True
+
+    def _vakt(text: str):
+        t = getattr(connection, "barge_in_t", None)
+        # What he is saying now counts too, not only his finished replies (Grok 2026-11-28).
+        hans = getattr(service, "_bjorn", "") or next(
+            (h["text"] for h in reversed(getattr(service, "historik", [])) if h.get("roll") == "assistant"), "")
+        return eko_vakt.veto_verktyg(phase_emitter.phase, getattr(phase_emitter, "idle_since", 0.0),
+                                     (time.monotonic() - t) if t else None, text, hans)
+
+    service.slapp_ljud = _vaken
+    service.svarar = lambda: phase_emitter.phase == "replying"
+    service.on_motor_avbrott = _motor_avbrott
+    service.vakt = _vakt
+    async def _lyssna_igen() -> None:
+        if phase_emitter.phase == "thinking" and not getattr(service, "_reply_open", False):
+            await phase_emitter._emit("listening")
+
+    service.on_inget_svar = _lyssna_igen
+    service.early_ack = None   # round 4: Live says its own acknowledgement, never a cached clip in another engine's voice
+
+    # Round 3 (Henrik 2026-11-28: "jag pratar in på svaret och inget händer"): Gemini asks for the follow-up window with
+    # its request_follow_up tool; 1.1 has no tools, so the device got no window after any answer (0 'request_follow_up
+    # sent' in 3 h). Every finished answer in an open session asks for it, through the same PhaseEmitter path, so
+    # the device opens its mic after the answer's audio has played. A goodbye closes it, as the Core text says.
+    orig = getattr(service, "_on_turn_complete", None)
+
+    async def _klar_med_uppfoljning():
+        if (os.environ.get("LIVE11_NOJD_STANGER", "1") != "0" and not getattr(service, "sover", False)
+                and service.anv_avslutade()):
+            # Round 5: HIS thanks/praise/that-is-all ends it. No window; the device closes its session at once (idle with
+            # followup:false, the firmware's own "no window" flag) and the engine sleeps now, not 30 s later.
+            logger.info("📈 live11 avslut: användaren var nöjd, inget fönster, sessionen vilar")
+            if orig is not None:
+                await orig()
+            skicka = getattr(connection, "send_json", None)
+            if skicka is not None:
+                try:
+                    await skicka({"type": "phase", "value": "idle", "followup": False})
+                    phase_emitter._current = "idle"   # its own debounced idle is then a duplicate, not a new window
+                    phase_emitter.idle_since = time.monotonic()   # what _emit would have set (Opus review r5)
+                except Exception as e:
+                    logger.warning(f"⚠️ live11: closing idle not sent ({e!r})")
+            asyncio.get_running_loop().create_task(service.sov_begaran("användaren avslutade"))
+            return
+        if os.environ.get("LIVE11_UPPFOLJNING", "1") != "0" and not getattr(service, "sover", False):
+            if service.avsked():
+                logger.info("📈 live11 uppföljning: inget fönster efter ett avsked")
+            elif not service.ville_prata():
+                logger.info("📈 live11 uppföljning: inget fönster, ingen hade sagt något sedan förra")
+            else:
+                phase_emitter.note_follow_up_requested()
+        if orig is not None:
+            await orig()
+
+    service._on_turn_complete = _klar_med_uppfoljning
+
+
 def koppla_egen_tur(service, connection, phase_emitter, serializer) -> None:
     """GEMINI_EGEN_TUR (the engine runs the turns in this room): what is still ours.
 
@@ -150,7 +225,7 @@ def idle_debounce_for(provider: str) -> float:
             return max(0.0, float(env) / 1000.0)
         except ValueError:
             pass
-    return 1.5 if provider == OPENAI_LIVE else 0.6
+    return 1.5 if provider in (OPENAI_LIVE, "openai_live_11") else 0.6
 
 class SessionActivityTracker(FrameProcessor):
     """Processor that tracks session activity by monitoring audio frames."""
@@ -2164,6 +2239,9 @@ class WebSocketHandler:
             if hasattr(openai_service, "on_user_turn_pre_end"):
                 openai_service.on_user_turn_pre_end = _pre_end
             serializer.is_replying = lambda: phase_emitter.phase == "replying"
+
+        if getattr(openai_service, "live11", False) and serializer is not None:
+            koppla_live11(openai_service, connection, phase_emitter, serializer)
 
         # Google dropped the socket with a turn in flight (1011, 2026-10-02
         # 14:30:47: the wake got nothing back). The engine reconnects on its

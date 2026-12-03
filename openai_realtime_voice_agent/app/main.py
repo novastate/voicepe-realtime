@@ -27,6 +27,7 @@ from app import skills
 from app.mcp_service import CommsDoorMCPService, HomeAssistantMCPService
 from app.phase_emitter import TurnLiveness
 from app.idag import Idag
+from app.providers.gemensam_ton import TON_GEMENSAM
 from app.early_ack import EARLY_ACK_PHRASES, ack_phrase, gemini_tts, paa as early_ack_paa, xai_tts
 
 # The answer is always Swedish. Kitchen 2026-10-09 20:56: music and room noise before the wake word was heard
@@ -180,14 +181,14 @@ async def probe_engine(provider: str) -> bool:
     """
     import httpx
 
-    from app.providers import GEMINI, OPENAI, OPENAI_LIVE, XAI
+    from app.providers import GEMINI, OPENAI, OPENAI_LIVE, OPENAI_LIVE_11, XAI
 
     params = None
     if provider == XAI:
         key = (os.environ.get("XAI_API_KEY") or "").strip()
         url = "https://api.x.ai/v1/models"
         headers = {"Authorization": f"Bearer {key}"}
-    elif provider in (OPENAI, OPENAI_LIVE):
+    elif provider in (OPENAI, OPENAI_LIVE, OPENAI_LIVE_11):
         key = (os.environ.get("OPENAI_API_KEY") or "").strip()
         url = "https://api.openai.com/v1/models"
         headers = {"Authorization": f"Bearer {key}"}
@@ -739,6 +740,9 @@ class Application:
         # OpenAI Live (0.28.0, raawr US-025): the same key as OpenAI.
         self.openai_live_model = os.environ.get("OPENAI_LIVE_MODEL", "").strip() or "gpt-live-1"
         self.openai_live_voice = os.environ.get("OPENAI_LIVE_VOICE", "").strip() or "marin"
+        # gpt-live-1.1 prototype (branch live-gpt-11): its own model and voice knobs, the same key.
+        self.openai_live11_model = os.environ.get("OPENAI_LIVE11_MODEL", "").strip() or "gpt-live-1.1"
+        self.openai_live11_voice = os.environ.get("OPENAI_LIVE11_VOICE", "").strip() or self.openai_live_voice
         self.xai_api_key = os.environ.get("XAI_API_KEY", "").strip()
         self.xai_model = os.environ.get("XAI_MODEL", "").strip() or "grok-voice-latest"
         self.xai_voice = os.environ.get("XAI_VOICE", "").strip() or "rex"
@@ -829,11 +833,29 @@ class Application:
             rum: the device's room; AVBROTT only goes to a room where the engine runs the turns.
 
         Returns:
-            A ProviderOptions. The instructions are the same for both engines,
-            memory included -- only the key, model and voice differ.
+            A ProviderOptions. The TONE is the same for every engine: the shared
+            rules (gemensam_ton.TON_GEMENSAM) come before Core's text. Not the rest:
+            gpt-live-1.1 gets the tone inside its own LIVE11_HUVUD/LIVE11_POLICY
+            (added by the engine) and Core's text + the language rule + today, but no
+            tool-bound additions (fraga_core, klockan_nu, memory, AVBROTT) -- it has
+            no tools and delegates. Gemini, xAI and OpenAI realtime get
+            _instructions(rum): the shared tone, Core's text, the language rule,
+            AVBROTT per room, memory/skills, the tool additions and today.
         """
-        from app.providers import GEMINI, OPENAI_LIVE, XAI, ProviderOptions
+        from app.providers import GEMINI, OPENAI_LIVE, OPENAI_LIVE_11, XAI, ProviderOptions
 
+        if provider == OPENAI_LIVE_11:
+            # Björn's own text (Core's soul, bjorn_karna) + the language rule + today. Not the tool-bound additions
+            # (fraga_core, klockan_nu, memory tools, AVBROTT): Live has no tools here; it delegates to Core, and its
+            # conversation policies are added by the engine (openai_live_11.LIVE11_POLICY).
+            return ProviderOptions(
+                api_key=self.openai_api_key,
+                model=self.openai_live11_model,
+                voice=self.openai_live11_voice,
+                instructions=self.instructions + SPRAKLAS + self.idag.block(),
+                max_output_tokens=self.max_output_tokens,
+                gemini_turn_silence_ms=self.gemini_turn_silence_ms,
+            )
         instructions = self._instructions(rum)
         if provider == OPENAI_LIVE:
             return ProviderOptions(
@@ -914,16 +936,17 @@ class Application:
         return lambda: self._instructions(rum)
 
     def _instructions(self, rum: str = "") -> str:
-        """The system instruction, Idag block last (the time is rendered now)."""
+        """The system instruction: shared tone first, Idag block last (the time is rendered now)."""
         # No EARLY_ACK_INSTRUCTION: Grok said "Jag kollar." before every answer,
         # jokes included (owner 2026-10-02 23:07). The slow tools' descriptions
         # carry it instead (early_ack.with_ack_hint, 0.25.6).
         tillagg = EN_HJARNA_TILLAGG if en_hjarna_aktiv() else ""  # E-07/D-21; också i väg c (skills.lage)
         if tillagg and skills.lage() == "c":  # only then does the session carry hus_oversikt/hus_lage
             tillagg += HUS_TILLAGG
+        # The shared tone first, as in gpt-live-1.1 (Henrik 2026-12-03: the engines are to sound the same).
         if skills.lage():  # memory is a skill in comms then, not the agent's own tools (US-098)
-            return self.instructions + SPRAKLAS + avbrott_for(rum) + self.skills_text.get(rum, "") + tillagg + self.idag.block()
-        return self.instructions + SPRAKLAS + avbrott_for(rum) + memory_instructions() + tillagg + self.idag.block()
+            return TON_GEMENSAM + self.instructions + SPRAKLAS + avbrott_for(rum) + self.skills_text.get(rum, "") + tillagg + self.idag.block()
+        return TON_GEMENSAM + self.instructions + SPRAKLAS + avbrott_for(rum) + memory_instructions() + tillagg + self.idag.block()
 
     async def _idag_loop(self) -> None:
         """Keep the Idag block fresh: refetch, then let Gemini reconnect when quiet.
@@ -1109,7 +1132,7 @@ class Application:
                 except Exception as e:
                     logger.warning(f"⚠️ Idag: no weather/calendar for this session ({e!r})")
                 options = self.provider_options(provider, rum)
-            if connection.ha_verktyg_saknas:
+            if connection.ha_verktyg_saknas and provider != "openai_live_11":   # 1.1 has no HA tools of its own
                 options.instructions += HA_VERKTYG_SAKNAS
             options.rum = rum
             service = build_service(provider, options, all_tools)
