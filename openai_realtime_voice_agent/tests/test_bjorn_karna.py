@@ -125,7 +125,8 @@ async def test_sessionen_far_texten_och_sprakladset_sist_och_loggen_sager_kallan
     with caplog.at_level(logging.INFO):
         await app._uppdatera_karna()
     assert app.instructions == SJAL
-    assert app._instructions().startswith(SJAL + SPRAKLAS)  # the language lock follows the text, as before
+    from app.providers.gemensam_ton import TON_GEMENSAM
+    assert app._instructions().startswith(TON_GEMENSAM + SJAL + SPRAKLAS)  # shared tone, the text, then the language lock
     assert "fortsätt där du var" not in app._instructions()  # AVBROTT is per room (_instructions(rum))
     assert any("källa=hämtad" in r.getMessage() for r in caplog.records)
 

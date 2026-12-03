@@ -27,6 +27,7 @@ from app import skills
 from app.mcp_service import CommsDoorMCPService, HomeAssistantMCPService
 from app.phase_emitter import TurnLiveness
 from app.idag import Idag
+from app.providers.gemensam_ton import TON_GEMENSAM
 from app.early_ack import EARLY_ACK_PHRASES, ack_phrase, gemini_tts, paa as early_ack_paa, xai_tts
 
 # The answer is always Swedish. Kitchen 2026-10-09 20:56: music and room noise before the wake word was heard
@@ -832,8 +833,14 @@ class Application:
             rum: the device's room; AVBROTT only goes to a room where the engine runs the turns.
 
         Returns:
-            A ProviderOptions. The instructions are the same for both engines,
-            memory included -- only the key, model and voice differ.
+            A ProviderOptions. The TONE is the same for every engine: the shared
+            rules (gemensam_ton.TON_GEMENSAM) come before Core's text. Not the rest:
+            gpt-live-1.1 gets the tone inside its own LIVE11_HUVUD/LIVE11_POLICY
+            (added by the engine) and Core's text + the language rule + today, but no
+            tool-bound additions (fraga_core, klockan_nu, memory, AVBROTT) -- it has
+            no tools and delegates. Gemini, xAI and OpenAI realtime get
+            _instructions(rum): the shared tone, Core's text, the language rule,
+            AVBROTT per room, memory/skills, the tool additions and today.
         """
         from app.providers import GEMINI, OPENAI_LIVE, OPENAI_LIVE_11, XAI, ProviderOptions
 
@@ -929,16 +936,17 @@ class Application:
         return lambda: self._instructions(rum)
 
     def _instructions(self, rum: str = "") -> str:
-        """The system instruction, Idag block last (the time is rendered now)."""
+        """The system instruction: shared tone first, Idag block last (the time is rendered now)."""
         # No EARLY_ACK_INSTRUCTION: Grok said "Jag kollar." before every answer,
         # jokes included (owner 2026-10-02 23:07). The slow tools' descriptions
         # carry it instead (early_ack.with_ack_hint, 0.25.6).
         tillagg = EN_HJARNA_TILLAGG if en_hjarna_aktiv() else ""  # E-07/D-21; också i väg c (skills.lage)
         if tillagg and skills.lage() == "c":  # only then does the session carry hus_oversikt/hus_lage
             tillagg += HUS_TILLAGG
+        # The shared tone first, as in gpt-live-1.1 (Henrik 2026-12-03: the engines are to sound the same).
         if skills.lage():  # memory is a skill in comms then, not the agent's own tools (US-098)
-            return self.instructions + SPRAKLAS + avbrott_for(rum) + self.skills_text.get(rum, "") + tillagg + self.idag.block()
-        return self.instructions + SPRAKLAS + avbrott_for(rum) + memory_instructions() + tillagg + self.idag.block()
+            return TON_GEMENSAM + self.instructions + SPRAKLAS + avbrott_for(rum) + self.skills_text.get(rum, "") + tillagg + self.idag.block()
+        return TON_GEMENSAM + self.instructions + SPRAKLAS + avbrott_for(rum) + memory_instructions() + tillagg + self.idag.block()
 
     async def _idag_loop(self) -> None:
         """Keep the Idag block fresh: refetch, then let Gemini reconnect when quiet.

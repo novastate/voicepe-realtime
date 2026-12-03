@@ -1201,6 +1201,9 @@ class ResilientGeminiLiveService(SovlageMixin, LocalTurnsMixin, ToolRegistration
             try:
                 self._system_instruction_from_init = self.instructions_provider()
                 self.instructions_at = time.monotonic()
+                from app.providers.gemensam_ton import saknade_delar   # lengths and counts only, never words
+                text = self._system_instruction_from_init or ""
+                logger.info(f"🧾 gemini instruktion tecken={len(text)} gemensam_ton_saknas={len(saknade_delar(text))}")
             except Exception as e:
                 logger.warning(f"⚠️ instruction not re-rendered, keeping the last ({e!r})")
         # A new connection cannot wait for answers the old one owed (a cancelled or crashed tool never answers).
