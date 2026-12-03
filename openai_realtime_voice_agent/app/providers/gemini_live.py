@@ -868,14 +868,33 @@ class ResilientGeminiLiveService(SovlageMixin, LocalTurnsMixin, ToolRegistration
         frames, slut = self._kandidat, self._kandidat_slut
         self._kandidat = self._kandidat_task = None
         self._kandidat_slut = False
-        if not eko and self._for_tyst(frames):
+        tyst = self._for_tyst(frames)
+        if not eko and tyst:
             logger.info("🔇 over his reply: too quiet to be a person, ignored")
             eko = True
         if eko:
             turns.reset()
+            if not tyst:   # loud: kept a moment, in case it was the start of a question (see _take_preroll)
+                self._kastad = (b"".join(f.audio for f in frames), time.monotonic(), frames[0].sample_rate or 16000)
             return True
         await self._slapp_in(frames, slut)
         return True
+
+    # A loud candidate the echo net dropped: (pcm, monotonic, rate). Köket 2026-12-03 16:32:39: "Spelar Brynäs ikväll?" began
+    # 1.5 s after his reply, the local speech-to-text wrote '' of its first 0.5 s, the net called it echo and threw it
+    # away, the detector started over and the engine got only "ikväll" (it answered with the weather). 4 of 10 kitchen
+    # turns that day lost ~0.7 s this way. When speech starts again within the pre-roll, the dropped audio goes first.
+    _kastad = None
+
+    def _take_preroll(self) -> bytes:
+        pre = super()._take_preroll()
+        kastad, self._kastad = self._kastad, None
+        if kastad is not None and time.monotonic() - kastad[1] <= self.PREROLL_S:
+            # Within PREROLL_S the pre-roll has not been trimmed since the drop: dropped + pre-roll is unbroken audio.
+            logger.info(f"🧩 turn start: {len(kastad[0]) / (2 * kastad[2]):.2f} s the echo net dropped just before goes "
+                        f"first (+{len(pre) / (2 * kastad[2]):.2f} s pre-roll)")
+            return kastad[0] + pre
+        return pre
 
     niva_person = None  # set by the handler: True = a loud sound over a working canceller, right now, while he replies
     _niva_sist = 0.0
