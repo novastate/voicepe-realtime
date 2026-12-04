@@ -11,8 +11,9 @@ from app.providers import GEMINI, OPENAI_LIVE_11, ProviderOptions, build_service
 
 KARNA = "Du är Björn, husets björn."
 
-# sha256 of LIVE11_HUVUD + LIVE11_POLICY + "\n" + KARNA as built by commit a3935a9 (before the refactor).
-LIVE11_FORE_SHA = "73456dd64816467b06b817f4c1881a245a3b658af6766c7cfd71873d993c3353"
+# sha256 of LIVE11_HUVUD + LIVE11_POLICY + "\n" + KARNA. Was 73456dd6... (a3935a9, before the refactor); changed on
+# purpose 2026-12-04 (P3 in the office): TON_NAMN, "startat, spelar" and "skapa ett ärende ... delegera det nu".
+LIVE11_FORE_SHA = "4a9dac9ee80602f6e1d87e7a697575b6bb507079ebfffe18e7d66e879c41e78b"
 
 
 def _live11_instruktion(monkeypatch, tmp_path):

@@ -31,22 +31,27 @@ TON_NOJD = (
     "några få ord. Variera hur du bekräftar."
 )
 TON_VANTAN = "Säg högst en kort sak medan du väntar och upprepa\naldrig att du kollar. Återge verifierade resultat."
-TON_BEKRAFTA_FORE = "Säg aldrig att något är tänt, släckt, låst, stängt, påslaget eller ändrat förrän ett\nresultat"
+TON_BEKRAFTA_FORE = "Säg aldrig att något är tänt, släckt, låst, stängt, påslaget, startat, spelar eller ändrat förrän ett\nresultat"
 TON_BEKRAFTA_EFTER = " visar det; säg i stället kort att du ordnar det."
+# P3 in the office 2026-12-04: the speaker said "Mac kör P3 på kontorshögtalaren". The house's agents are internal.
+TON_NAMN = (
+    "Säg aldrig namnen på husets interna agenter eller system högt (Mac, Buzz, Home, Tide, Kapten, Kurator, Smeden, "
+    "Surf, Biblioteket, Core, Comms, Paperclip), inte heller när de står i ett resultat: säg jag."
+)
 TON_KARNA_RUBRIK = (
     "BJÖRNS BAKGRUND UR HUSETS KÄRNA (där den krockar med det som står överst gäller det som står överst):\n"
 )
 
 # Every part, in order. A test checks that each one is in every engine's final instruction.
 TON_DELAR = (TON_RUBRIK, TON_PERSON, TON_BAKGRUND, TON_UNDANTAG, TON_AVSLUT, TON_NOJD, TON_VANTAN,
-             TON_BEKRAFTA_FORE, TON_BEKRAFTA_EFTER, TON_KARNA_RUBRIK)
+             TON_BEKRAFTA_FORE, TON_BEKRAFTA_EFTER, TON_NAMN, TON_KARNA_RUBRIK)
 
 # The tool-neutral block (Gemini, xAI, OpenAI realtime): Core's text follows right after it.
 TON_GEMENSAM = (
     TON_RUBRIK + TON_PERSON + TON_BAKGRUND
     + " Där den säger högst en mening, att du ska svära eller att du aldrig får ställa frågor, " + TON_UNDANTAG + ".\n"
     + TON_AVSLUT + TON_NOJD + "\n"
-    + TON_VANTAN + " " + TON_BEKRAFTA_FORE + TON_BEKRAFTA_EFTER + "\n\n"
+    + TON_VANTAN + " " + TON_BEKRAFTA_FORE + TON_BEKRAFTA_EFTER + " " + TON_NAMN + "\n\n"
     + TON_KARNA_RUBRIK + "\n"
 )
 
