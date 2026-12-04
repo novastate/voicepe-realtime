@@ -46,7 +46,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from app.live_delegering import Delegering, Snabbsvar, normalisera
 from app.providers.gemensam_ton import (
     TON_AVSLUT, TON_BAKGRUND, TON_BEKRAFTA_EFTER, TON_BEKRAFTA_FORE, TON_KARNA_RUBRIK, TON_NOJD, TON_PERSON, TON_RUBRIK,
-    TON_UNDANTAG, TON_VANTAN,
+    TON_NAMN, TON_UNDANTAG, TON_VANTAN,
 )
 from app.providers.local_turns import LocalTurns
 from app.providers.openai_live import IN_RATE, OUT_RATE, OpenAILiveService, _env_float
@@ -67,7 +67,7 @@ LIVE11_HUVUD = (
     + " Där den säger högst en mening, att du ska svära, att du aldrig får ställa frågor eller nämner verktyg som "
       "hus_lage, lista_skriv, kalender_sok och request_follow_up, " + TON_UNDANTAG
     + ", och sådant som kräver ett verktyg delegerar du.\n"
-    + TON_AVSLUT + " Vid en tankepaus eller ett kort mm väntar du." + TON_NOJD + "\n\n"
+    + TON_AVSLUT + " Vid en tankepaus eller ett kort mm väntar du." + TON_NOJD + " " + TON_NAMN + "\n\n"
 )
 
 # The engine's own policies (backchannel, interruption, delegation); the shared tone parts sit where they always were.
@@ -83,8 +83,8 @@ automatiskt det avbrutna svaret. Reagera inte på eget högtalarljud, tv, musik 
 Delegation policy: Husets backend kan: styra huset (ljus, media, scener, värme, timers), läsa husets läge,
 minnet om familjen, kalendern, väder, nyheter, sport, sökning på nätet och djupare analys. Delegera när frågan
 kräver aktuell information, en åtgärd i huset, minne eller analys. Delegera inte enkla samtalsfrågor, småprat eller
-frågor om det som just sagts. Fortsätt lyssna medan arbetet pågår. """ + TON_VANTAN + """ En beställning (tänd, släck, sätt, stäng, starta, ändra, lås) delegerar du
-alltid, också när du ser husets läge. """ + TON_BEKRAFTA_FORE + " från delegeringen" + TON_BEKRAFTA_EFTER + """ Skilj på att sluta prata och att
+frågor om det som just sagts. Fortsätt lyssna medan arbetet pågår. """ + TON_VANTAN + """ En beställning (tänd, släck, sätt, stäng, starta, spela, ändra, lås, skapa ett ärende eller lägg in något) delegerar du
+alltid, också när du ser husets läge. Lova aldrig att göra något senare, till exempel att du slänger in ett ärende: delegera det nu. """ + TON_BEKRAFTA_FORE + " från delegeringen" + TON_BEKRAFTA_EFTER + """ Skilj på att sluta prata och att
 avbryta en uppgift: ber användaren dig avbryta uppgiften, delegera det. Lås, larm och garage sköter du aldrig själv.
 Håll isär flera uppgifter: svara på en i taget och blanda inte ihop deras resultat.
 

@@ -380,14 +380,21 @@ class Delegering:
     async def _kor(self, u: Uppdrag) -> None:
         langsam = asyncio.get_running_loop().create_task(self._langsam(u))
         orsak = ""
+        # P3 in the office 2026-12-04: Core moved the task to the background (`deferred`) and its receipt "Mac kör P3 på
+        # kontorshögtalaren, jag hör av mig" was framed as a verified answer, so Live said "P3 är på". The text
+        # heuristic (ar_overlamning) missed it: "P3" has a digit. Core's own flag decides; the heuristic stays as backup.
+        uppskjuten = False
         try:
             async with asyncio.timeout(TAK_S):
                 token: List[str] = []
                 async for event, d in self.backend(u.fraga):
                     if event == "token":
                         token.append(str(d.get("text", "")))
+                    elif event == "deferred":
+                        uppskjuten = True
                     elif event == "done":
                         resp = d.get("response") or {}
+                        uppskjuten = uppskjuten or resp.get("type") == "deferred"
                         u.svar = (str(resp.get("text") or "") or "".join(token)).strip()
                         u.aktioner = [a for a in (d.get("actions") or resp.get("actions") or []) if isinstance(a, dict)]
                         break
@@ -420,18 +427,19 @@ class Delegering:
             u.status = "ersatt" if ersatt else "klar"
             if ersatt:
                 # A side effect the user asked for is always told, also when its answer is otherwise stale (TASK-03).
-                typ = "session.commentary.append" if u.aktioner else "session.thinking.append"
+                # A background receipt is no side effect (delegate_to_agent "lyckades" only means it was handed on).
+                typ = "session.commentary.append" if u.aktioner and not uppskjuten else "session.thinking.append"
                 innehall = GAMMALT_RAM.format(text=self._svarstext(u))
             else:
                 typ = "session.commentary.append"
                 innehall = RESULTAT_RAM.format(text=self._svarstext(u))
-                overl = ar_overlamning(u.svar, u.aktioner)
+                overl = uppskjuten or ar_overlamning(u.svar, u.aktioner)
         if u.gen != self.gen:
             # The session it belonged to is gone (reconnect): its id means nothing to the new one. Told as context only.
             typ = "session.thinking.append"
             innehall = "Från förra anslutningen. " + innehall
         logger.info(f"{self.spar} slut op={u.op} utfall={u.status}{'/' + orsak if orsak else ''} "
-                    f"s={u.slut_t - u.start_t:.2f} tecken={len(u.svar)} aktioner={len(u.aktioner)} "
+                    f"s={u.slut_t - u.start_t:.2f} tecken={len(u.svar)} aktioner={len(u.aktioner)} uppskjuten={'ja' if uppskjuten else 'nej'} "
                     f"till={typ.split('.')[1]} gen={u.gen}/{self.gen}")
         try:
             if overl:

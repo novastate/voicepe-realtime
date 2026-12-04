@@ -80,7 +80,7 @@ def test_ac1_fragan_talas_och_svaret_inte_hamtas_utan_ja():
     v = Varld(hort="nej")
     ut = asyncio.run(kor(v))
     assert ut == {"fragar": True}
-    assert v.sagt == ["Sixten har mer om hockeyresultat. Vill du höra det?"] and v.hamtat == []
+    assert v.sagt == ["Jag har mer om hockeyresultat. Vill du höra det?"] and v.hamtat == []
 
 
 def test_ac2_ja_hamtar_och_laser():
@@ -356,3 +356,18 @@ def test_the_level_after_a_question_is_logged_and_never_breaks_it(caplog):
     assert "after the question (kontoret): 1.5 s heard" in caplog.text and "reached" in caplog.text
     sent_svar.SentSvar._mat_efter_fraga("kontoret", b"", False)  # nothing heard: no error
     sent_svar.SentSvar._mat_efter_fraga("kontoret", None, False)  # junk: swallowed
+
+
+def test_p3_kontoret_annan_rost_fragar_inte_hogt():
+    """2026-12-04: Live 1.1 in the office has no own clip voice (OpenAI TTS 403), so the lane spoke Gemini's Charon."""
+    v = Varld(hort="ja")
+    v.s._egen_rost = lambda rum: False
+    ut = asyncio.run(kor(v))
+    assert ut == {"fragar": False, "orsak": "annan_rost"} and v.sagt == []
+    assert [n["result_id"] for n in v.s.sparade["kontoret"]] == ["r1"]
+    assert asyncio.run(v.s.morgon("kontoret")) is False and v.sagt == []
+
+
+def test_fragan_namner_aldrig_agenten():
+    assert "Sixten" not in sent_svar.fraga_text("Sixten", "hockeyresultat")
+    assert "Buzz" not in sent_svar.fraga_text("Buzz", "P3 i kontoret")

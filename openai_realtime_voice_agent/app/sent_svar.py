@@ -42,7 +42,8 @@ MORGON_FRAGA = "Ska jag ge dig det jag sparat?"
 
 
 def fraga_text(agent: str, amne: str) -> str:
-    return f"{agent} har mer om {amne}. Vill du höra det?"
+    """Never the agent's name (P3 i kontoret 2026-12-04: "Buzz har mer om ..."): the house's agents are internal."""
+    return f"Jag har mer om {amne}. Vill du höra det?"
 
 
 def tolka(text: Optional[str]) -> Optional[str]:
@@ -130,8 +131,12 @@ class SentSvar:
     (text or None); `lat_fraga(device_id)` returns (serializer, samtal_pagar) for a connected device or None."""
 
     def __init__(self, tala: Callable[..., Awaitable], stt: Callable[[bytes], Awaitable[Optional[str]]],
-                 enhet: Callable[[str], Optional[tuple]], hamta: Callable[[str], Awaitable[Optional[str]]] = hamta_svar):
-        self._tala, self._stt, self._enhet, self._hamta = tala, stt, enhet, hamta
+                 enhet: Callable[[str], Optional[tuple]], hamta: Callable[[str], Awaitable[Optional[str]]] = hamta_svar,
+                 egen_rost: Callable[[str], bool] = lambda rum: True):
+        # egen_rost(rum): can the guarded lane speak in the room's OWN voice? Not on gpt-live-1.1 (P3 i kontoret
+        # 2026-12-04): OpenAI's TTS answers 403 for this key, so the lane fell back to Gemini's Charon, a man's voice
+        # in Barbro's office. Then nothing is asked aloud; the notice is kept (Telegram already has it).
+        self._tala, self._stt, self._enhet, self._hamta, self._egen_rost = tala, stt, enhet, hamta, egen_rost
         self.sparade: dict[str, list[dict]] = {}   # held notices per room: the morning question reads these
         self._pagar: set[str] = set()              # rooms with a question under way
         self._uppgifter: set = set()
@@ -157,7 +162,7 @@ class SentSvar:
             return {"fragar": False, "orsak": "okand_enhet"}
         serializer, samtal_pagar = enhet
         orsak = ("natt" if tyst_timme() else "samtal" if samtal_pagar else "upptagen" if rum in self._pagar
-                 else "ingen_stt" if self._stt is None else None)
+                 else "ingen_stt" if self._stt is None else "annan_rost" if not self._egen_rost(rum) else None)
         if orsak:
             self._spara(rum, grund)
             logger.info(f"📬 sent svar {rid} ({rum}): frågas inte nu ({orsak}), sparat")
@@ -230,7 +235,7 @@ class SentSvar:
             enhet = self._enhet(rum)
             idag = nu().date()
             nya = [n for n in self.sparade.get(rum, []) if time.time() - n["_t"] < TAK_SVAR_S]
-            if (enhet is None or self._stt is None or tyst_timme() or rum in self._pagar
+            if (enhet is None or self._stt is None or tyst_timme() or rum in self._pagar or not self._egen_rost(rum)
                     or all(n.get("_fragad") == idag for n in nya)):
                 return False
             for n in nya:

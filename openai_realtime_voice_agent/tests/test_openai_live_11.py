@@ -1450,3 +1450,53 @@ def test_kompakt_hus_sager_nar_oversikten_ar_kortad():
     from app.providers.openai_live_11 import kompakt_hus
     t = kompakt_hus({"visas": 5, "totalt": 60, "rum": [{"rum": "Kök", "tanda_lampor": [], "maters": []}]})
     assert "okänt" in t and "inga andra mätare" not in t
+
+
+class DeferredBackend(FakeBackend):
+    """Core moved the task to the background: Comms relays `deferred`, then `done` with response.type=deferred."""
+
+    async def __call__(self, fraga):
+        self.fragor.append(fraga)
+        yield "token", {"text": self.svar}
+        yield "deferred", {"agent": "Mac"}
+        yield "done", {"response": {"type": "deferred", "text": self.svar}, "actions": self.aktioner}
+
+
+@pytest.mark.asyncio
+async def test_p3_kvitto_fran_bakgrunden_ar_inget_resultat(caplog):
+    """P3 in the office 2026-12-04: the receipt has a digit ("P3"), so the text heuristic missed it and Live said
+    "P3 är på i kontoret" though nothing played. Core's deferred flag decides."""
+    be = DeferredBackend(svar="Mac kör P3 på kontorshögtalaren, jag hör av mig.",
+                         aktioner=[{"tool": "delegate_to_agent", "utfall": "ok"}])
+    s = _service("ws://x", be)
+    s.delegering.snabb = None
+    s.delegering.reserv = None
+    sent = []
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+    with caplog.at_level("INFO"):
+        u = await s.delegering.skapad("d1", "Jag vill lyssna på P3 i kontoret")
+        await u.task
+    svar = [e["content"] for e in sent if e["type"] == "session.commentary.append"]
+    assert len(svar) == 1 and "inget färdigt svar nu" in svar[0]
+    assert "Mac" not in svar[0] and "kör P3" not in svar[0] and "Verifierat" not in svar[0]
+    assert any("uppskjuten=ja" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_svar_utan_deferred_ar_fortfarande_ett_resultat():
+    be = FakeBackend(svar="P3 spelar nu i kontoret.", aktioner=[{"tool": "music_radio_play", "utfall": "ok"}])
+    s = _service("ws://x", be)
+    sent = []
+    s.delegering.skicka = lambda ev: _samla(sent, ev)
+    u = await s.delegering.skapad("d1", "Spela P3 i kontoret")
+    await u.task
+    svar = [e["content"] for e in sent if e["type"] == "session.commentary.append"]
+    assert len(svar) == 1 and "Verifierat" in svar[0] and "P3 spelar nu" in svar[0]
+
+
+def test_interna_agentnamn_och_arende_i_policyn():
+    from app.providers.gemensam_ton import TON_GEMENSAM, TON_NAMN
+    for text in (openai_live_11.LIVE11_HUVUD, TON_GEMENSAM):
+        assert TON_NAMN in text and "Mac" in TON_NAMN and "säg jag" in TON_NAMN
+    assert "skapa ett ärende" in openai_live_11.LIVE11_POLICY and "delegera det nu" in openai_live_11.LIVE11_POLICY
+    assert "spelar" in openai_live_11.LIVE11_POLICY
