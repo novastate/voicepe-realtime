@@ -1407,12 +1407,19 @@ class Application:
             async def tala(text, rum):
                 # In the engine's own voice from the clip cache, never the conductor's dry one (and OpenAI's TTS answers 403).
                 c = self.websocket_handler.resolve_device(rum)
-                pcm = await self._ack_clip(getattr(c, "provider", ""), text)
+                provider = getattr(c, "provider", "")
+                logger.info(f"🔊 sent svar tts ({rum}): motor={provider or '?'} röst={self._klipp_rost(provider)} text={text[:60]!r}")
+                pcm = await self._ack_clip(provider, text)
                 await self._guarded_say(text, rum, pace=False, pcm=pcm)
+
+            def egen_rost(rum):
+                from app.providers import GEMINI, XAI
+                c = self.websocket_handler.resolve_device(rum)
+                return getattr(c, "provider", "") in (GEMINI, XAI)
 
             self._sent_svar_obj = SentSvar(
                 tala=tala,
-                stt=stt if self.bana0_stt else None, enhet=enhet)
+                stt=stt if self.bana0_stt else None, enhet=enhet, egen_rost=egen_rost)
         return self._sent_svar_obj
 
     async def _eko_prov(self, rum: str, pcm: bytes, extra_s: float, pace: bool = False) -> dict:
@@ -1510,6 +1517,15 @@ class Application:
             return
         logger.info(f"⏱ early ack: {text}")
         await self._guarded_say(text, connection.device_id, pace=False, pcm=pcm)
+
+    def _klipp_rost(self, provider) -> str:
+        """Which voice _ack_clip speaks in for this engine (for the log): OpenAI engines borrow Gemini's or xAI's."""
+        from app.providers import GEMINI, XAI
+
+        if provider not in (GEMINI, XAI):
+            provider = GEMINI if self.gemini_api_key else XAI if self.xai_api_key else provider
+        return (f"gemini/{self.gemini_voice or 'Charon'}" if provider == GEMINI
+                else f"xai/{self.xai_voice}" if provider == XAI else "dirigent")
 
     async def _ack_clip(self, provider, text, fallback: bool = True) -> bytes:
         """The ack in the voice of the engine that answers (0.23.3).
