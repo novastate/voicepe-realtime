@@ -43,6 +43,12 @@ def core_stream_tala_paa() -> bool:
     return en_hjarna_paa() or os.environ.get("CORE_STREAM_TALA", "0") == "1"
 
 
+def rakt_till_core_paa() -> bool:
+    """ROST_RAKT_TILL_CORE=1 (raawr US-1077, US-1076 U1): every heard turn goes straight to Core's Barbro through Comms'
+    `/fraga` and the answer is only read here. No model chooses whether to ask. Needs a road to Core; off = as before."""
+    return os.environ.get("ROST_RAKT_TILL_CORE", "0") == "1" and bool(strom_url())
+
+
 def en_hjarna_aktiv() -> bool:
     """On AND with a road to Core: without the road the model keeps its own tools."""
     return en_hjarna_paa() and bool(strom_url())
@@ -361,16 +367,21 @@ def register_fraga_core(llm, say: Callable[[str], Awaitable[None]], headers: Cal
             if vakt:
                 vakt.cancel()
 
+    def starta(question: str) -> None:
+        """Start one Core answer in the background (one at a time: an older one is stopped). Used by the model's tool
+        `fraga_core` and, with ROST_RAKT_TILL_CORE, by the turn itself (no model in between)."""
+        for gammal in list(taken):
+            gammal.cancel()
+        task = asyncio.get_running_loop().create_task(kor(question))
+        taken.add(task)
+        task.add_done_callback(taken.discard)
+
     async def _fraga(params) -> None:
         question = ((params.arguments or {}).get("question") or "").strip()
         if not question or not strom_url():
             await params.result_callback({"error": "no question" if not question else "not available"})
             return
-        for gammal in list(taken):  # one answer at a time
-            gammal.cancel()
-        task = asyncio.get_running_loop().create_task(kor(question))
-        taken.add(task)
-        task.add_done_callback(taken.discard)
+        starta(question)
         await params.result_callback({"status": "checking; the answer is spoken for you, say nothing more"})
 
     llm.register_function("fraga_core", _fraga)
@@ -379,4 +390,5 @@ def register_fraga_core(llm, say: Callable[[str], Awaitable[None]], headers: Cal
         for t in list(taken):
             t.cancel()
 
+    avbryt.starta = starta  # type: ignore[attr-defined]
     return avbryt

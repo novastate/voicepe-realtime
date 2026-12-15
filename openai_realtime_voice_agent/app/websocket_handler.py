@@ -1864,6 +1864,17 @@ class WebSocketHandler:
                 except Exception as e:
                     logger.warning(f"⚠️ clock: settling the turn with the model failed: {e!r}")
 
+            async def _core_rakt(text):
+                """US-1077: the turn goes straight to Core's Barbro; the held turn is dropped (the model never hears it) and the
+                answer is read by Live as Core writes it. Only where a Core road was wired for this session."""
+                starta = getattr(connection, "starta_core", None)
+                if starta is None:
+                    raise RuntimeError("no road to Core wired for this session")
+                if supports_client_events(provider):
+                    raise RuntimeError("this engine cannot be fed text; the old road stays")
+                await openai_service.drop_turn()
+                starta(text)
+
             # Speculative speech-to-text (raawr US-032): the detector says "preend" when the
             # speech has been quiet for PRE_END_MS, 300 ms before the turn ends. The
             # transcript is fetched then; at the real end bana 0 uses it if nothing but
@@ -2026,6 +2037,7 @@ class WebSocketHandler:
                     kasta_tur=openai_service.drop_turn if hasattr(openai_service, "drop_turn") else None,
                     bara_avbrott=(lambda t: barge_tur and eko_vakt.bara_avbrott(t)) if eko_vakt.paa() else None,
                     vanta=_vanta,
+                    core_rakt=_core_rakt if getattr(connection, "starta_core", None) is not None else None,
                 )
                 if bana in ("bana0", "klockan", "nej", "eko"):
                     await phase_emitter.force_idle(bana)

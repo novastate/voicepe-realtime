@@ -599,8 +599,14 @@ async def tur(
     kasta_tur: Optional[Callable[[], Awaitable[None]]] = None,
     bara_avbrott: Optional[Callable[[Optional[str]], bool]] = None,
     vanta: Optional[Callable[[], Awaitable[None]]] = None,
+    core_rakt: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> str:
-    """One finished user turn. Returns 'nej', 'klockan', 'bana0' on a hit, 'vanta', 'modell' otherwise.
+    """One finished user turn. Returns 'nej', 'klockan', 'bana0' on a hit, 'vanta', 'core', 'modell' otherwise.
+
+    `core_rakt(text)` (raawr US-1077): the whole heard turn goes straight to Core's Barbro and the answer is only read
+    aloud; neither Home Assistant's agent nor the model is asked. It runs after the local hard functions (nej, the
+    clock, "vänta"). If it cannot start, the turn goes on as before (a fallback, never the plan). No text heard at
+    all also goes on as before.
 
     `bara_avbrott(text)` True = this turn cut his reply off and said nothing to answer ("vänta"). `vanta()` then
     hands the turn to the model with its answer muted (full duplex, US-060): no house, no closing, nothing said.
@@ -659,6 +665,13 @@ async def tur(
             except Exception as e:
                 logger.warning(f"bana0: the clock failed, the turn goes on: {e!r}")
         pahittat = ur_ledtraden(text)
+        if core_rakt is not None and text and not pahittat:
+            try:
+                await core_rakt(text)
+                logger.info(f"bana0: a heard turn ({len(text)} chars) goes straight to Core")
+                return "core"
+            except Exception as e:
+                logger.warning(f"bana0: the road to Core did not start, the turn goes on as before: {e!r}")
         if pahittat:
             # The house is never touched on this text alone. The model gets the AUDIO, not the text: it hears for
             # itself whether anyone asked, and a real "tänd i köket" is then done by the model (a second or two later).
