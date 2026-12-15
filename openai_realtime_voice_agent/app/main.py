@@ -18,6 +18,7 @@ from app.core_strom import (
     en_hjarna_aktiv,
     get_fraga_core_definition,
     utan_kunskapsverktyg,
+    rakt_till_core_paa,
     register_fraga_core,
     strom_url,
 )
@@ -1050,7 +1051,7 @@ class Application:
             # Direct OpenClaw escalation (fork): with OPENCLAW_URL set the tool
             # is native (no HA-MCP 60s cap); the same-named MCP tool is skipped
             # below so the model sees exactly one ask_openclaw.
-            if core_stream_tala_paa() and strom_url() and connection.provider == "gemini":  # only Live can be fed text
+            if core_stream_tala_paa() and strom_url() and connection.provider == "gemini" and not rakt_till_core_paa():  # only Live can be fed text; with ROST_RAKT_TILL_CORE the model has no say in asking Core (US-1077)
                 all_tools.append(get_fraga_core_definition())
             if openclaw_url():
                 all_tools.append(get_openclaw_tool_definition())
@@ -1194,6 +1195,7 @@ class Application:
                 matare = LiveMatare(service)
                 connection.avbryt_core = register_fraga_core(service, matare.mata, ha_api.headers,
                                                              ny_svar=matare.ny_svar, slut=matare.slut)
+                connection.starta_core = getattr(connection.avbryt_core, "starta", None) if rakt_till_core_paa() else None
                 logger.info("✅ Registered fraga_core (Core answers read by Live as they are written)")
             if openclaw_url():
                 register_openclaw_tool(service, connection.device_id)
