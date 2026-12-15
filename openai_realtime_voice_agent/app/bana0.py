@@ -668,7 +668,7 @@ async def tur(
         if core_rakt is not None and text and not pahittat:
             try:
                 await core_rakt(text)
-                logger.info(f"bana0: {text!r} goes straight to Core")
+                logger.info(f"bana0: a heard turn ({len(text)} chars) goes straight to Core")
                 return "core"
             except Exception as e:
                 logger.warning(f"bana0: the road to Core did not start, the turn goes on as before: {e!r}")
