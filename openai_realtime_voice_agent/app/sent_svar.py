@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app import ha_api
+from app.loggtext import dolj
 from app import tur_ljud
 from app.avbrott import dbfs
 
@@ -198,7 +199,7 @@ class SentSvar:
         rum, rid = g["rum"], g["result_id"]
         try:
             text, svar = await self._hor_ja_nej(rum, serializer, fraga_text(g["agent"], g["amne"]))
-            logger.info(f"📬 sent svar {rid} ({rum}): hörde {text!r} -> {svar or 'inget svar'}")
+            logger.info(f"📬 sent svar {rid} ({rum}): hörde {dolj(text)} -> {svar or 'inget svar'}")
             if svar == "ja":
                 if await self._las(rum, rid) is None:
                     self._spara(rum, {**g, "_fragad": nu().date()})   # not fetched now: it stays
@@ -238,7 +239,7 @@ class SentSvar:
             self._pagar.add(rum)
             try:
                 text, svar = await self._hor_ja_nej(rum, enhet[0], MORGON_FRAGA)
-                logger.info(f"📬 morgonfråga ({rum}, {len(nya)} sparade): hörde {text!r} -> {svar or 'inget svar'}")
+                logger.info(f"📬 morgonfråga ({rum}, {len(nya)} sparade): hörde {dolj(text)} -> {svar or 'inget svar'}")
                 if svar == "ja":
                     nya.sort(key=lambda n: n["_t"])
                     for n in nya[:MORGON_TAK]:
