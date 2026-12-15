@@ -26,6 +26,7 @@ from pipecat.services.openai.realtime import events
 
 from app import ha_api
 from app import klockan as klocka
+from app.loggtext import dolj
 
 logger = logging.getLogger(__name__)
 
@@ -627,9 +628,9 @@ async def tur(
     pahittat = False
     try:
         text = await stt(pcm, timeout_stt) if pcm else None
-        logger.info(f"bana0: heard {text!r}")
+        logger.info(f"bana0: heard {dolj(text)}")
         if text and brus(text):
-            logger.info(f"bana0: {text!r} is noise (a known invention or too short), treated as nothing heard")
+            logger.info(f"bana0: {dolj(text)} is noise (a known invention or too short), treated as nothing heard")
             text = None
         if tider is not None:
             tider.mark("stt")
@@ -638,7 +639,7 @@ async def tur(
             # the model is never asked to answer it. Nothing is said, nothing is done.
             try:
                 await kasta_tur()
-                logger.warning(f"bana0: {text!r} is his own last reply coming back; the turn is dropped")
+                logger.warning(f"bana0: {dolj(text)} is his own last reply coming back; the turn is dropped")
                 return "eko"
             except Exception as e:
                 logger.warning(f"bana0: dropping the echo turn failed, it goes on: {e!r}")
@@ -646,21 +647,21 @@ async def tur(
             # Before the nej below: his "vänta" is often written 'Tack.', and that would close the session.
             try:
                 await vanta()
-                logger.info(f"bana0: {text!r} only cut him off: he stops and listens, nothing is answered")
+                logger.info(f"bana0: {dolj(text)} only cut him off: he stops and listens, nothing is answered")
                 return "vanta"
             except Exception as e:
                 logger.warning(f"bana0: holding on after the interruption failed, the turn goes on: {e!r}")
         if avsluta is not None and ar_nej(text):
             try:
                 await avsluta()
-                logger.info(f"bana0: nej {text!r}, the session closes")
+                logger.info(f"bana0: nej {dolj(text)}, the session closes")
                 return "nej"
             except Exception as e:
                 logger.warning(f"bana0: closing on a nej failed, the turn goes on: {e!r}")
         if klockan is not None and klocka.ar_klockfraga(text):
             try:
                 await klockan(text)
-                logger.info(f"bana0: clock {text!r}")
+                logger.info(f"bana0: clock {dolj(text)}")
                 return "klockan"
             except Exception as e:
                 logger.warning(f"bana0: the clock failed, the turn goes on: {e!r}")
@@ -675,7 +676,7 @@ async def tur(
         if pahittat:
             # The house is never touched on this text alone. The model gets the AUDIO, not the text: it hears for
             # itself whether anyone asked, and a real "tänd i köket" is then done by the model (a second or two later).
-            logger.warning(f"bana0: {text!r} is the speech-to-text's own hint and nothing else: it may be invented. "
+            logger.warning(f"bana0: {dolj(text)} is the speech-to-text's own hint and nothing else: it may be invented. "
                            "Not sent to the house; the model answers from the audio")
         svar = await prova(text, timeout_comms) if text and not pahittat else None
         if tider is not None and text:
@@ -695,7 +696,7 @@ async def tur(
             efter_miss()
         return "modell"
     # HA already acted: the model may only confirm it, never do it again.
-    logger.info(f"bana0: hit {text!r} -> {svar!r}")
+    logger.info(f"bana0: hit {dolj(text)} -> {svar!r}")
     try:
         if ping is not None and not getattr(svar, "fel", False):  # the parallel track: the model hears the audio too, after a line about the hit; never for a failed call (its line says "done")
             await ping(text, svar)
