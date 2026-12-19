@@ -22,11 +22,13 @@ from pipecat.services.openai.realtime import events as openai_rt_events
 
 from app.device_registry import DeviceConnection, DeviceRegistry, device_id_from_websocket
 from app.multi_client_transport import MixedFastAPIWebsocketTransport
+from app.loggtext import dolj
 from app.providers import (
     GEMINI,
     EnhetsRouter,
     OPENAI,
     OPENAI_LIVE,
+    OPENAI_LIVE_11,
     bana0_hit,
     bana0_miss,
     device_provider,
@@ -941,16 +943,14 @@ class ConnectionRecovery(FrameProcessor):
                 self._connected_at = time.monotonic()
             elif getattr(self._service, "vagran", None) and self._router is not None:
                 # OpenAI Live refused this wake (the other speaker holds its one
-                # session, or its daily cap is used), or Gemini did (the account's
-                # spending cap is reached). Minimal fallback: report it
-                # as money so the router moves on, and rebuild this connection on
-                # that engine; he wakes it again. ponytail: a per-wake fallback
-                # would keep this utterance; build it if Live becomes the primary.
-                grund = self._service.vagran
-                nasta = await self._router.report_failure(self._provider, f"insufficient_quota ({self._provider}: {grund})")
-                if nasta != self._provider and self._on_failover is not None:
-                    logger.warning(f"🔀 {self._provider} refused the wake ({grund}) — this speaker moves to {nasta}")
-                    self._vakna_task = asyncio.create_task(self._on_failover())
+                # session, its daily cap is used, or it could not connect / start
+                # in time), or Gemini did (the account's spending cap is reached).
+                # Minimal fallback: report it so the router moves on (a pinned
+                # device's EnhetsRouter pauses the pin for DEVICE_PROVIDER_PAUS_MIN),
+                # and rebuild this connection on that engine; he wakes it again.
+                # ponytail: a per-wake fallback would keep this utterance; build it
+                # if Live becomes the primary.
+                await self._flytta_efter_vagran(self._service.vagran)
         except asyncio.TimeoutError:
             # The engine's own wait did not end in time: put it to sleep, so the
             # half-open socket closes, its lock is released, the minutes are
@@ -962,6 +962,22 @@ class ConnectionRecovery(FrameProcessor):
                     await sov_begaran("connect on wake timed out")
                 except Exception as e:
                     logger.warning(f"⚠️ sleep after a timed-out wake failed: {e!r}")
+            # OpenAI Live does not heal itself: a wake that hangs is a refusal, or the pinned office stays on an engine
+            # that never answers (P1, Codex review of #162). Gemini repairs itself (_SELF_HEALS) and is left as before.
+            if self._provider in (OPENAI_LIVE, OPENAI_LIVE_11) and self._router is not None:
+                self._service.vagran = "timeout"
+                await self._flytta_efter_vagran("timeout")
+
+    async def _flytta_efter_vagran(self, grund: str) -> None:
+        """Report a refused wake to the router and, if it names another engine, rebuild this connection on it."""
+        if grund in ("anslutning", "timeout"):
+            meddelande = f"connection failed on wake ({self._provider}: {grund})"
+        else:   # the lock, the daily cap, Gemini's spending cap: money, as before
+            meddelande = f"insufficient_quota ({self._provider}: {grund})"
+        nasta = await self._router.report_failure(self._provider, meddelande)
+        if nasta != self._provider and self._on_failover is not None:
+            logger.warning(f"🔀 {self._provider} refused the wake ({grund}) — this speaker moves to {nasta}")
+            self._vakna_task = asyncio.create_task(self._on_failover())
 
     def _tal_sedan_vakning(self) -> bool:
         """A real utterance since this wake, not the open mic.
@@ -1980,7 +1996,7 @@ class WebSocketHandler:
                         return
                     text = task.result()
                     if bana0.komplett_kommando(text) and openai_service.end_early():
-                        logger.info(f"⚡ bana0: whole command {text!r} at the early end, the turn ends now")
+                        logger.info(f"⚡ bana0: whole command {dolj(text)} at the early end, the turn ends now")
                 except Exception as e:
                     logger.debug(f"bana0: early end skipped ({e!r})")
 
@@ -1992,7 +2008,7 @@ class WebSocketHandler:
                 try:
                     sen = await bana0.transkribera(pcm, host, port, max(t, 5.0))
                     if (sen or "").strip() != (tidig or "").strip():
-                        logger.warning(f"⚠️ bana0: early speech-to-text {tidig!r} differs from the whole turn {sen!r}")
+                        logger.warning(f"⚠️ bana0: early speech-to-text {dolj(tidig)} differs from the whole turn {dolj(sen)}")
                     else:
                         logger.info("⚡ bana0: the early speech-to-text matches the whole turn")
                 except Exception as e:
@@ -2184,7 +2200,7 @@ class WebSocketHandler:
                     # comes after the reply (0 words 8.4 s in, Kontoret 2026-10-13 12:08: Henrik's "vänta" was thrown
                     # away here). So this guard is for the moment just after he stopped, where any words interrupt.
                     if not under and ok and svar_obj is not None and eko_vakt.utskrift_efter(svar_obj.nu_ord(), serializer.svar_sek()):
-                        logger.info(f"🔊 over his reply: heard {hort!r}; his own transcript is behind the audio "
+                        logger.info(f"🔊 over his reply: heard {dolj(hort)}; his own transcript is behind the audio "
                                     f"({svar_obj.nu_ord()} words, {serializer.svar_sek():.1f} s sent) -> his own words, ignored")
                         return True
                     erle = None
@@ -2195,7 +2211,7 @@ class WebSocketHandler:
                         borjan = time.monotonic() - stt_s - len(pcm) / 32000.0
                         erle = serializer.aec.erle(borjan - eko_vakt.ERLE_TILLIT_S, borjan, eko_vakt.ERLE_TILLIT_RAMAR, eko_vakt.ERLE_TILLIT_SISTA)
                     eko = eko_vakt.dom(hort, ok, hans, under, erle)
-                    logger.info(f"🔊 over his reply: heard {hort!r} ({'while he speaks' if under else 'just after'}, "
+                    logger.info(f"🔊 over his reply: heard {dolj(hort)} ({'while he speaks' if under else 'just after'}, "
                                 f"echo {'not measured' if erle is None else f'{erle:.0f} dB down'}) -> "
                                 f"{'ignored' if eko else 'a person, interrupts'}")
                     return eko
@@ -2212,7 +2228,7 @@ class WebSocketHandler:
                     hort, ok = await bana0.transkribera_tydligt(pcm, host, port, timeout_stt)
                     svar_obj = getattr(openai_service, "svar", None)
                     dom = eko_vakt.stopp_dom(hort, ok, svar_obj.text() if svar_obj is not None else "")
-                    logger.info(f"🛑 over his reply: heard {hort!r} ({time.monotonic() - t_stt:.2f} s to write out) -> {dom}")
+                    logger.info(f"🛑 over his reply: heard {dolj(hort)} ({time.monotonic() - t_stt:.2f} s to write out) -> {dom}")
                     return dom
 
                 if eko_vakt.nat_paa():

@@ -265,24 +265,44 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
             logger.warning("🔒 OpenAI Live: the other speaker holds the one session — not connecting")
             return
         self.vagran = None
-        await self._connect()  # Live has no resumption: always a fresh session
+        try:
+            await self._connect()  # Live has no resumption: always a fresh session
+        except Exception:
+            # A refusal like the lock: ConnectionRecovery.vakna moves a pinned device to the router's engine (P1, Codex
+            # review of #162: without it the office stayed on a Live that could not connect).
+            self.vagran = "anslutning"
+            raise
 
     async def _ar_uppkopplad(self, timeout: float = 3.0) -> bool:
         # Under ConnectionRecovery.VAKNA_TIMEOUT_S (5 s), so a session that never
         # starts lands in SovlageMixin's "asleep again" here, not in a cancel. A retried start has used part of
         # the budget already: 4.6 s in all.
+        if self._ws is None:
+            # _connect logs and swallows its own failure (refused, DNS, TLS): no socket = no session, say so now
+            # instead of waiting out the start, and as a refusal so the device moves (P1, Codex review of #162).
+            # Already refused ("las": _ateranslut never tried, the lock is the other speaker's): keep that reason.
+            if self.vagran is None:
+                _Las.slapp(self)
+                self.vagran = "anslutning"
+            return False
         gatt = time.monotonic() - (getattr(self, "_connect_t0", None) or time.monotonic())
         timeout = max(0.5, min(timeout, 4.6 - gatt))
         try:
             await asyncio.wait_for(self._started.wait(), timeout)
         except asyncio.TimeoutError:
             _Las.slapp(self)
+            self.vagran = "timeout"   # the session never started: a refusal, so the device moves (see _ateranslut)
             return False
-        return self._ws is not None
+        if self._ws is None:
+            self.vagran = "anslutning"
+            return False
+        return True
 
     def over_budget(self) -> bool:
         over = super().over_budget() or (
-            OPENAI_BUDGET.anvant() + self.oppen_tid() >= max_sekunder_openai()
+            # Only the seconds not booked yet: bokfor_lopande already put the rest of this call on OPENAI_BUDGET
+            # (oppen_tid counted them twice and the cap closed early, Codex review of #162).
+            OPENAI_BUDGET.anvant() + self._obokfort() >= max_sekunder_openai()
         )
         if over and self.sover:
             self.vagran = "budget"

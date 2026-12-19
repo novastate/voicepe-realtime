@@ -158,7 +158,9 @@ async def test_kontroll_varnar_nar_tidig_text_skiljer_sig_fran_hela_turen(ha_sva
         await service._turn_end_task
         await asyncio.sleep(0.3)
     assert len(anrop) == 2 and anrop[0] < anrop[1]
-    assert any("differs from the whole turn 'Så kan.'" in r.getMessage() for r in caplog.records)
+    from app.loggtext import dolj   # US-1080: the words are never logged, only length + hash
+    assert any(f"differs from the whole turn {dolj('Så kan.')}" in r.getMessage() for r in caplog.records)
+    assert not any("Så kan." in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio
