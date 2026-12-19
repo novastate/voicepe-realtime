@@ -596,8 +596,11 @@ async def test_tva_delegeringar_tatt_far_var_sina_ord():
         await fake.send(type="session.delegation.created", event_id="e2", offset_ms=2700,
                         delegation={"id": "del_2", "target": "client", "type": "delegation"})
         assert await _vant(lambda: len(be.fragor) == 2)
-        assert be.fragor[0] == "tänd i köket"
-        assert "vad är klockan" in be.fragor[1] and "tänd i köket" not in be.fragor[1].split("gäller nu:")[-1]
+        # The two run side by side: which reaches the backend first is a race (CI 2026-12-19 had them swapped).
+        forsta = [f for f in be.fragor if f == "tänd i köket"]
+        andra = [f for f in be.fragor if "vad är klockan" in f]
+        assert len(forsta) == 1 and len(andra) == 1
+        assert "tänd i köket" not in andra[0].split("gäller nu:")[-1]
         await s.sova("klar")
 
 
