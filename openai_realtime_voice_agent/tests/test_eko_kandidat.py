@@ -194,3 +194,66 @@ async def test_a_turn_that_was_only_vanta_is_kept_and_what_is_said_next_joins_it
     assert len(avgjort) == 2 and avgjort[1] > n         # the same turn, longer, decided again
     assert len(starter) == startade + 1                 # and everything was told that speech began again
     assert sum(isinstance(f, UserStartedSpeakingFrame) for f in pushed) == 2
+
+
+def _avklippt_tur(dropp_tyst=False):
+    """Köket 2026-12-03 16:32:39: speech starts just after his reply, the net judges its first part his echo (the local
+    speech-to-text wrote ''), and the person goes on talking. The engine must get the turn from its first word."""
+    from pipecat.frames.frames import InputAudioRawFrame
+    vakt = [True]
+
+    async def dom(pcm, rate):
+        return True   # '' heard: the net calls it echo
+    service, turns, sent, pushed, starter, barge = _bygg(["start", None, None, None, None, "start", None], lambda: vakt[0], dom)
+    service.on_user_turn_end = lambda: asyncio.sleep(0)
+    if dropp_tyst:
+        forsta = [InputAudioRawFrame(audio=bytes([b + 1, 0x00]) * 320, sample_rate=16000, num_channels=1) for b in range(4)]
+    else:
+        forsta = [_hog(b + 1) for b in range(4)]
+    return service, turns, starter, barge, vakt, forsta
+
+
+async def _spela(service, vakt, forsta, fore_start=None):
+    for f in forsta:                          # "Spelar Brynäs" -- judged and dropped
+        await service._send_user_audio(f)
+        await asyncio.sleep(0.01)
+    vakt[0] = False                           # the tail window is over
+    await service._send_user_audio(_hog(5))   # the speech goes on
+    if fore_start is not None:
+        fore_start()
+    await service._send_user_audio(_hog(6))   # the detector says "start" again
+    await service._send_user_audio(_hog(7))
+
+
+@pytest.mark.asyncio
+async def test_a_loud_start_the_net_dropped_goes_first_when_the_speech_goes_on():
+    service, turns, starter, barge, vakt, forsta = _avklippt_tur()
+    await _spela(service, vakt, forsta)
+    assert turns.resets == 1 and barge == []          # it was dropped as echo, he was not cut
+    assert starter == [1] and service._held
+    held = b"".join(f.audio for f in service._held)
+    assert held.startswith(_hog(1).audio)             # the first word is in the engine's turn ...
+    for b in range(1, 8):
+        assert _hog(b).audio in held                  # ... and nothing of the speech is missing
+    assert held.index(_hog(4).audio) < held.index(_hog(5).audio) < held.index(_hog(6).audio)
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_dropped_candidate_is_not_added():
+    service, turns, starter, barge, vakt, forsta = _avklippt_tur(dropp_tyst=True)
+    await _spela(service, vakt, forsta)
+    held = b"".join(f.audio for f in service._held)
+    assert forsta[0].audio not in held and _hog(5).audio in held   # only the old pre-roll, as before
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_candidate_older_than_the_pre_roll_is_not_added():
+    service, turns, starter, barge, vakt, forsta = _avklippt_tur()
+
+    def aldra():
+        pcm, t, rate = service._kastad
+        service._kastad = (pcm, t - service.PREROLL_S - 0.1, rate)
+    await _spela(service, vakt, forsta, fore_start=aldra)
+    held = b"".join(f.audio for f in service._held)
+    assert _hog(1).audio not in held and _hog(5).audio in held
+    assert service._kastad is None                    # used once at most

@@ -137,6 +137,9 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
     # Live has no silent context restore and no speaker note (yet).
     _session = None
     _context = None
+    # The first-sound buffer's knob (see _ljud_ut); openai_live_11 keeps its own, smaller one.
+    PREBUF_ENV, PREBUF_DEFAULT = "OPENAI_LIVE_PREBUF_S", 0.7
+    PREBUF_MAX_ENV, PREBUF_MAX_DEFAULT = "OPENAI_LIVE_PREBUF_MAX_S", 1.2
     _needs_turn_complete_message = False
 
     # Bana 0 hooks, same as Gemini (see gemini_live.py).
@@ -262,24 +265,44 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
             logger.warning("🔒 OpenAI Live: the other speaker holds the one session — not connecting")
             return
         self.vagran = None
-        await self._connect()  # Live has no resumption: always a fresh session
+        try:
+            await self._connect()  # Live has no resumption: always a fresh session
+        except Exception:
+            # A refusal like the lock: ConnectionRecovery.vakna moves a pinned device to the router's engine (P1, Codex
+            # review of #162: without it the office stayed on a Live that could not connect).
+            self.vagran = "anslutning"
+            raise
 
     async def _ar_uppkopplad(self, timeout: float = 3.0) -> bool:
         # Under ConnectionRecovery.VAKNA_TIMEOUT_S (5 s), so a session that never
         # starts lands in SovlageMixin's "asleep again" here, not in a cancel. A retried start has used part of
         # the budget already: 4.6 s in all.
+        if self._ws is None:
+            # _connect logs and swallows its own failure (refused, DNS, TLS): no socket = no session, say so now
+            # instead of waiting out the start, and as a refusal so the device moves (P1, Codex review of #162).
+            # Already refused ("las": _ateranslut never tried, the lock is the other speaker's): keep that reason.
+            if self.vagran is None:
+                _Las.slapp(self)
+                self.vagran = "anslutning"
+            return False
         gatt = time.monotonic() - (getattr(self, "_connect_t0", None) or time.monotonic())
         timeout = max(0.5, min(timeout, 4.6 - gatt))
         try:
             await asyncio.wait_for(self._started.wait(), timeout)
         except asyncio.TimeoutError:
             _Las.slapp(self)
+            self.vagran = "timeout"   # the session never started: a refusal, so the device moves (see _ateranslut)
             return False
-        return self._ws is not None
+        if self._ws is None:
+            self.vagran = "anslutning"
+            return False
+        return True
 
     def over_budget(self) -> bool:
         over = super().over_budget() or (
-            OPENAI_BUDGET.anvant() + self.oppen_tid() >= max_sekunder_openai()
+            # Only the seconds not booked yet: bokfor_lopande already put the rest of this call on OPENAI_BUDGET
+            # (oppen_tid counted them twice and the cap closed early, Codex review of #162).
+            OPENAI_BUDGET.anvant() + self._obokfort() >= max_sekunder_openai()
         )
         if over and self.sover:
             self.vagran = "budget"
@@ -405,7 +428,7 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
         if not self._reply_open:
             self._reply_open = True
             self._svar_start_t, self._ljud_bytes = time.monotonic(), 0
-            self._pre, self._pre_s = ([] if _env_float("OPENAI_LIVE_PREBUF_S", 0.7) > 0 else None), 0.0
+            self._pre, self._pre_s = ([] if _env_float(self.PREBUF_ENV, self.PREBUF_DEFAULT) > 0 else None), 0.0
             if self.tider is not None:
                 self.tider.mark("modell")  # the first real sound from the engine
             self.cancel_silence_ack()
@@ -428,13 +451,13 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
             return await self.push_frame(TTSAudioRawFrame(audio=pcm, sample_rate=OUT_RATE, num_channels=1))
         self._pre.append(pcm)
         self._pre_s += len(pcm) / (2.0 * OUT_RATE)
-        if self._pre_s >= _env_float("OPENAI_LIVE_PREBUF_S", 0.7):
+        if self._pre_s >= _env_float(self.PREBUF_ENV, self.PREBUF_DEFAULT):
             await self._slapp_forbuffer()
         elif self._pre_task is None:
             self._pre_task = asyncio.get_running_loop().create_task(self._slapp_forbuffer_senare())
 
     async def _slapp_forbuffer_senare(self) -> None:
-        await asyncio.sleep(_env_float("OPENAI_LIVE_PREBUF_MAX_S", 1.2))
+        await asyncio.sleep(_env_float(self.PREBUF_MAX_ENV, self.PREBUF_MAX_DEFAULT))
         self._pre_task = None
         await self._slapp_forbuffer()
 

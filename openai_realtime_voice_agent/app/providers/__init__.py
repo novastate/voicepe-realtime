@@ -20,23 +20,26 @@ XAI = "xai"
 # side of every branch below (no raw Realtime events; it sleeps instead of
 # being repaired - providers/openai_live.py).
 OPENAI_LIVE = "openai_live"
-PROVIDERS = (OPENAI, GEMINI, XAI, OPENAI_LIVE)
+# gpt-live-1.1 (branch live-gpt-11, 2026-11-28): native full duplex, Live's own turn-taking, client delegation to
+# Comms/Core. Only when named (VOICE_PROVIDER / VOICE_PROVIDERS / DEVICE_PROVIDERS); nothing else changes.
+OPENAI_LIVE_11 = "openai_live_11"
+PROVIDERS = (OPENAI, GEMINI, XAI, OPENAI_LIVE, OPENAI_LIVE_11)
 
 # What each engine wants the microphone audio to be. The device produces
 # 16 kHz; OpenAI needs it raised, Gemini takes it as it is. Both answer with
 # 24 kHz, which is what the pipeline already plays.
-_INPUT_RATE = {OPENAI: 24000, GEMINI: 16000, XAI: 24000, OPENAI_LIVE: 24000}
+_INPUT_RATE = {OPENAI: 24000, GEMINI: 16000, XAI: 24000, OPENAI_LIVE: 24000, OPENAI_LIVE_11: 24000}
 
 # pipecat's OpenAI Realtime service has no reconnect logic; a dead socket
 # floods ErrorFrames forever. The Gemini service has _reconnect,
 # _handle_connection_error and session resumption, so it repairs itself and
 # ConnectionRecovery must keep its hands off.
-_SELF_HEALS = {OPENAI: False, GEMINI: True, XAI: False, OPENAI_LIVE: True}
+_SELF_HEALS = {OPENAI: False, GEMINI: True, XAI: False, OPENAI_LIVE: True, OPENAI_LIVE_11: True}
 
 # Raw client events are OpenAI Realtime's own protocol. Gemini Live has no
 # equivalent, so anything sent that way reaches one engine and vanishes on the
 # other -- which is how the speaker's name silently stopped reaching the model.
-_CLIENT_EVENTS = {OPENAI: True, GEMINI: False, XAI: True, OPENAI_LIVE: False}
+_CLIENT_EVENTS = {OPENAI: True, GEMINI: False, XAI: True, OPENAI_LIVE: False, OPENAI_LIVE_11: False}
 
 
 @dataclass
@@ -221,6 +224,9 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
     elif provider == OPENAI_LIVE:
         from app.providers import openai_live
         service = openai_live.build(options, tools)
+    elif provider == OPENAI_LIVE_11:
+        from app.providers import openai_live_11
+        service = openai_live_11.build(options, tools)
     else:
         from app.providers import gemini_live
         service = gemini_live.build(options, tools)
@@ -241,11 +247,37 @@ import time as _time
 _ENHET_FEL: Dict[str, float] = {}
 
 
-def device_provider(device_id: str) -> Optional[str]:
-    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted, unknown engine, or failed lately)."""
+def okanda_device_providers() -> List[str]:
+    """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as a WARNING.
+
+    Called at startup. 2026-12-19: DEVICE_PROVIDERS still said kontoret=openai_live_11 after a deploy of a main
+    without that engine; the pin was skipped without a word and the office ran Gemini with another voice for days."""
+    okanda = []
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
         namn, _, motor = del_.partition("=")
-        if namn.strip() == device_id and motor.strip().lower() in PROVIDERS:
+        if namn.strip() and motor.strip().lower() not in PROVIDERS:
+            okanda.append(f"{namn.strip()}={motor.strip()}")
+    for par in okanda:
+        logger.warning(f"⚠️ DEVICE_PROVIDERS: unknown engine in {par!r} — that device follows the router; known: {PROVIDERS}")
+    return okanda
+
+
+_OKAND_VARNAD: set = set()
+
+
+def device_provider(device_id: str) -> Optional[str]:
+    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted, unknown engine, or failed lately).
+
+    An unknown engine is never followed silently: the first time per device and engine it is a WARNING."""
+    for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
+        namn, _, motor = del_.partition("=")
+        if namn.strip() == device_id and motor.strip().lower() not in PROVIDERS:
+            if (device_id, motor.strip()) not in _OKAND_VARNAD:
+                _OKAND_VARNAD.add((device_id, motor.strip()))
+                logger.warning(f"⚠️ {device_id}: DEVICE_PROVIDERS names unknown engine {motor.strip()!r} — "
+                               f"following the router instead; known: {PROVIDERS}")
+            continue
+        if namn.strip() == device_id:
             try:
                 paus = float(_os.environ.get("DEVICE_PROVIDER_PAUS_MIN") or 10) * 60
             except ValueError:

@@ -203,7 +203,10 @@ class SovlageMixin:
     def _obokfort(self) -> float:
         if self._uppkopplad_sedan is None:
             return 0.0
-        return time.monotonic() - max(self._uppkopplad_sedan, self._bokfort_till or 0.0)
+        # Not `_bokfort_till or 0.0`: monotonic() is the time since boot, so on a machine up for less than the call
+        # (a fresh CI runner) the start is negative and max(start, 0.0) dropped the first part (main red since 11-28).
+        sedan = self._uppkopplad_sedan if self._bokfort_till is None else max(self._uppkopplad_sedan, self._bokfort_till)
+        return time.monotonic() - sedan
 
     def bokfor(self) -> None:
         """Add this session's open seconds not yet in the ledger, once.
