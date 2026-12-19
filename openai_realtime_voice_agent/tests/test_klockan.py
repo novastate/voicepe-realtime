@@ -307,14 +307,17 @@ async def test_omstart_samma_dag_fortsatter_rakna(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_bana_0_loggar_vad_tal_till_text_horde(comms, caplog):
-    """Live 2026-10-08: a clock question missed and the log did not say what was heard."""
+    """Live 2026-10-08: a clock question missed and the log did not say what was heard. Since US-1080 it says that
+    something was heard (length + hash), never the words."""
     import logging
     caplog.set_level(logging.INFO)
     comms.svar = httpx.Response(204)
     server, port, _ = await _wyoming(_transcript("vad är klockan"))
     async with server:
         await _klocktur(port, FakeService(), [], lambda t: None)
-    assert any("bana0: heard 'vad är klockan'" in r.getMessage() for r in caplog.records)
+    from app.loggtext import dolj
+    assert any(f"bana0: heard {dolj('vad är klockan')}" in r.getMessage() for r in caplog.records)
+    assert not any("vad är klockan" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio

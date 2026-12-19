@@ -247,11 +247,37 @@ import time as _time
 _ENHET_FEL: Dict[str, float] = {}
 
 
-def device_provider(device_id: str) -> Optional[str]:
-    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted, unknown engine, or failed lately)."""
+def okanda_device_providers() -> List[str]:
+    """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as a WARNING.
+
+    Called at startup. 2026-12-19: DEVICE_PROVIDERS still said kontoret=openai_live_11 after a deploy of a main
+    without that engine; the pin was skipped without a word and the office ran Gemini with another voice for days."""
+    okanda = []
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
         namn, _, motor = del_.partition("=")
-        if namn.strip() == device_id and motor.strip().lower() in PROVIDERS:
+        if namn.strip() and motor.strip().lower() not in PROVIDERS:
+            okanda.append(f"{namn.strip()}={motor.strip()}")
+    for par in okanda:
+        logger.warning(f"⚠️ DEVICE_PROVIDERS: unknown engine in {par!r} — that device follows the router; known: {PROVIDERS}")
+    return okanda
+
+
+_OKAND_VARNAD: set = set()
+
+
+def device_provider(device_id: str) -> Optional[str]:
+    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted, unknown engine, or failed lately).
+
+    An unknown engine is never followed silently: the first time per device and engine it is a WARNING."""
+    for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
+        namn, _, motor = del_.partition("=")
+        if namn.strip() == device_id and motor.strip().lower() not in PROVIDERS:
+            if (device_id, motor.strip()) not in _OKAND_VARNAD:
+                _OKAND_VARNAD.add((device_id, motor.strip()))
+                logger.warning(f"⚠️ {device_id}: DEVICE_PROVIDERS names unknown engine {motor.strip()!r} — "
+                               f"following the router instead; known: {PROVIDERS}")
+            continue
+        if namn.strip() == device_id:
             try:
                 paus = float(_os.environ.get("DEVICE_PROVIDER_PAUS_MIN") or 10) * 60
             except ValueError:
