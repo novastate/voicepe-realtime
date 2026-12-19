@@ -57,7 +57,8 @@ async def test_ac1_prompten_ar_karnan_plus_en_rad_per_skill(monkeypatch):
     app = _app(monkeypatch, "b")
     await _connect(app)
     text = app._instructions("office")
-    assert text.startswith(app.instructions)
+    from app.providers.gemensam_ton import TON_GEMENSAM
+    assert text.startswith(TON_GEMENSAM + app.instructions)   # the shared tone first, then Core's text (2026-12-03)
     assert "- hus: läget i huset" in text and "- kalender: läsa och ändra kalendern" in text
     assert "las_skill" in text and "anvand_verktyg" in text
 

@@ -9,5 +9,7 @@ def test_instruktionen_tvingar_svenska_svar_oavsett_vad_som_hors():
 
     app = SimpleNamespace(instructions="Du är Björn.", idag=SimpleNamespace(block=lambda: "IDAG"))
     text = main.Application._instructions(app)
-    assert text.startswith("Du är Björn.") and "Svara ALLTID på svenska" in text and "ändrar aldrig svarsspråket" in text
+    from app.providers.gemensam_ton import TON_GEMENSAM
+
+    assert text.startswith(TON_GEMENSAM + "Du är Björn.") and "Svara ALLTID på svenska" in text and "ändrar aldrig svarsspråket" in text
     assert text.endswith("IDAG")  # the time block stays last
