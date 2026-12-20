@@ -43,6 +43,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 
+from app.halsning import halsningsinstruktion, halsningstext
 from app.live_delegering import Delegering, Snabbsvar, normalisera
 from app.providers.gemensam_ton import (
     TON_AVSLUT, TON_BAKGRUND, TON_BEKRAFTA_EFTER, TON_BEKRAFTA_FORE, TON_KARNA_RUBRIK, TON_NOJD, TON_PERSON, TON_RUBRIK,
@@ -286,6 +287,9 @@ class OpenAILive11Service(OpenAILiveService):
     svarar = None            # set by the handler: True while his reply is playing
     on_motor_avbrott = None  # set by the handler: called when the app dropped the old reply's audio
     vakt = None              # set by the handler: text -> reason a delegation must not run now (echo guard), or None
+    _halsning_aktiv = False  # the greeting is queued or playing (cleared when it ends or yields)
+    _tal_fore_halsning = False
+    halsa_vid_start = False  # set by koppla_live11 (US-1124): the wake word counts as "hej Barbro", greet at once
 
     def __init__(self, *, options, **kwargs):
         super().__init__(**kwargs)
@@ -396,6 +400,9 @@ class OpenAILive11Service(OpenAILiveService):
     async def _handle(self, ev: Dict[str, Any]) -> None:
         typ = ev.get("type")
         if typ == "session.started":
+            # Read before any await: _slapp_fore_start below yields, and a reconnect's flag may be reset meanwhile.
+            forsta_start = not self._ateransluten
+            self._tal_fore_halsning = False
             self._session_t0 = time.monotonic()
             self._started.set()
             sess = ev.get("session") or {}
@@ -406,6 +413,7 @@ class OpenAILive11Service(OpenAILiveService):
                         f"gen={self.delegering.gen} seed={len(self._config.get('input') or [])}")
             await self._slapp_fore_start()
             self._starta_fyllning()
+            await self._halsa(forsta_start)
         elif typ == "session.output_audio.delta":
             pcm = base64.b64decode(ev.get("delta") or "")
             if any(pcm):
@@ -421,6 +429,7 @@ class OpenAILive11Service(OpenAILiveService):
         elif typ == "session.input_transcript.delta":
             d = ev.get("delta") or ""
             if d:
+                await self._halsning_vik("transkript")
                 if self._bjorn.strip() and not self._reply_open:
                     self._historik_bjorn("klar")   # an open reply goes in when it ends or is cut
                 self._anv.append((int(ev.get("start_ms") or 0), int(ev.get("end_ms") or 0), d))
@@ -432,6 +441,8 @@ class OpenAILive11Service(OpenAILiveService):
                 self._user_text += d
                 self._senast_anv_delta_t = self._senast_aktiv_t = time.monotonic()
                 await self._kolla_avbrott("transkript")
+        elif typ == "input_audio_buffer.speech_started":
+            await self._halsning_vik("server")
         elif typ == "session.delegation.created":
             # Off the reader: the wait for the transcript must not hold the audio back.
             t = asyncio.get_running_loop().create_task(self._delegering(ev))
@@ -456,6 +467,39 @@ class OpenAILive11Service(OpenAILiveService):
             logger.info(f"{self._spar} session stängd orsak={ev.get('reason')} usage={ev.get('usage')} | {self.matning.rad()}")
         else:
             self._logga_handelse(ev)
+
+    async def _halsning_vik(self, kalla: str) -> None:
+        """US-1124 P1: he speaks (the server's speech_started, the local detector or a transcript) while the greeting is
+        queued or playing: it is cancelled and his speech goes first. Before the greeting is sent it only prevents it."""
+        self._tal_fore_halsning = True
+        if not self._halsning_aktiv:
+            return
+        self._halsning_aktiv = False
+        self._halsning_t = 0.0
+        logger.info(f"{self._spar} hälsning avbryts ({kalla}): han talar")
+        await self._send({"type": "response.cancel"})
+        if self._reply_open:
+            await self._avbryt_uppspelning("hälsning")
+
+    async def _halsa(self, forsta_start: bool = True) -> None:
+        """US-1124: greet right after a wake, before he has said anything. Only on the first start after a wake (not on a
+        reconnect mid-conversation, which is seeded with the dialogue), and not when he is already speaking: what he
+        says goes first and Live answers it as usual. The greeting is a developer item + response.create, so Live's
+        own barge-in applies; no tool, no delegation. A window for his answer is asked for like after any reply."""
+        if not self.halsa_vid_start or os.environ.get("LIVE11_HALSNING", "1") == "0" or not forsta_start:
+            return
+        t0 = getattr(self, "_connect_t0", None) or time.monotonic()
+        if self._fas_talar or self._tal_fore_halsning or self._tal_start_t >= t0:
+            logger.info(f"{self._spar} hälsning hoppas över: han talar redan")
+            return
+        text = halsningstext(os.environ.get("LIVE11_HALSNING_NAMN", "").strip())
+        await self._send({"type": "response.item.create", "item": {
+            "type": "message", "role": "developer", "content": [{"type": "input_text", "text": halsningsinstruktion(text)}]}})
+        self._halsning_aktiv = True
+        await self._send({"type": "response.create"})
+        self._halsning_t = time.monotonic()
+        self._anv_sedan_fonster = True   # the question is answered without a new wake word
+        logger.info(f"{self._spar} hälsning skickad {(self._halsning_t - t0) * 1000:.0f} ms efter väckning")
 
     async def _delegering(self, ev: Dict[str, Any]) -> None:
         d = ev.get("delegation") or {}
@@ -694,6 +738,11 @@ class OpenAILive11Service(OpenAILiveService):
             self._noll_sedan = 0.0
         if pcm and not self._reply_open:
             self._spelstart_t = time.monotonic()
+            if getattr(self, "_halsning_t", 0.0):
+                t0 = getattr(self, "_connect_t0", None) or self._spelstart_t
+                logger.info(f"{self._spar} hälsning: väckning -> första ljud {(self._spelstart_t - t0) * 1000:.0f} ms "
+                            f"(skickad -> ljud {(self._spelstart_t - self._halsning_t) * 1000:.0f} ms)")
+                self._halsning_t = 0.0
             self._strom = {"t0": self._spelstart_t, "ljud": 0.0, "brist": 0.0, "lucka": 0.0, "sena": 0,
                            "pauser": 0.0, "sist": None, "dur": 0.0}
             logger.info(f"{self._spar} svar start session={getattr(self, 'session_id', '-')} röst={getattr(self, 'rost', '-')}")
@@ -891,6 +940,7 @@ class OpenAILive11Service(OpenAILiveService):
     async def _end_reply_later(self):
         await super()._end_reply_later()
         if not self._reply_open:
+            self._halsning_aktiv = False
             self._logga_strom("klart")
             self._logga_tur("klart")
             if self._bjorn.strip():
@@ -975,6 +1025,7 @@ class OpenAILive11Service(OpenAILiveService):
             return
         event = self._fas_vad.feed(frame.audio, frame.sample_rate)
         if event == "start":
+            await self._halsning_vik("lokal")
             self._avbrott_t = 0.0
             self._tal_start_t = time.monotonic()
             if self._reply_open:
