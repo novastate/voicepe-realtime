@@ -102,6 +102,8 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
         self._halsa_vantar = False
         self._tal_fore_halsning = False
         self._halsning_aktiv = False
+        self._halsning_id = None        # the greeting's own response id (known from its first audio delta)
+        self._halsning_avbryt = False   # he spoke before the id was known: cancel it the moment it is
         self._halsning_t0 = 0.0
         self._turn_end_task = None
 
@@ -131,16 +133,35 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
         await super()._handle_evt_speech_started(evt)
 
     async def _halsning_vik(self) -> None:
-        """He speaks: no greeting is sent, or the one playing is cancelled. His turn is answered as usual."""
+        """He speaks: no greeting is sent, or the one playing is cancelled. His turn is answered as usual.
+
+        Only the greeting's own response is cancelled (by its response_id), and only while it is ongoing: a bare
+        response.cancel could silence the real answer that follows."""
         self._tal_fore_halsning = True
         self._halsa_vantar = False
-        if self._halsning_aktiv:
-            self._halsning_aktiv = False
-            logger.info("📈 hälsning avbryts: han talar")
-            try:
-                await self._ws_send({"type": "response.cancel"})
-            except Exception as e:
-                logger.warning(f"⚠️ hälsning: response.cancel not sent ({e!r})")
+        if not self._halsning_aktiv:
+            return
+        logger.info("📈 hälsning avbryts: han talar")
+        if self._halsning_id is None:
+            self._halsning_avbryt = True   # no audio yet: cancelled when its id arrives
+            return
+        await self._avbryt_halsning()
+
+    async def _avbryt_halsning(self) -> None:
+        rid, self._halsning_id = self._halsning_id, None
+        self._halsning_aktiv = self._halsning_avbryt = False
+        try:
+            await self._ws_send({"type": "response.cancel", "response_id": rid})
+        except Exception as e:
+            logger.warning(f"⚠️ hälsning: response.cancel not sent ({e!r})")
+
+    async def _handle_evt_audio_delta(self, evt):  # type: ignore[override]
+        if self._halsning_aktiv and self._halsning_id is None:
+            self._halsning_id = getattr(evt, "response_id", None)
+            if self._halsning_avbryt and self._halsning_id:
+                await self._avbryt_halsning()
+                return
+        await super()._handle_evt_audio_delta(evt)
 
     async def _halsa(self) -> None:
         """US-1124: greet right after a wake, before he has said anything. One response.create with the greeting as
@@ -155,7 +176,7 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
         text = halsningstext(os.environ.get("HALSNING_NAMN", "").strip())
         await self._ws_send({"type": "response.create", "response": {
             "instructions": halsningsinstruktion(text), "tool_choice": "none"}})
-        self._halsning_aktiv = True
+        self._halsning_aktiv, self._halsning_id, self._halsning_avbryt = True, None, False
         logger.info(f"📈 hälsning skickad {(time.monotonic() - self._halsning_t0) * 1000:.0f} ms efter väckning")
 
     async def _handle_evt_speech_stopped(self, evt):  # type: ignore[override]
@@ -193,7 +214,10 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
     )
 
     async def _handle_evt_response_done(self, evt):  # type: ignore[override]
-        self._halsning_aktiv = False   # the greeting (or any answer) is over: nothing left to cancel
+        rid = getattr(getattr(evt, "response", None), "id", None)
+        if self._halsning_id is None or rid is None or rid == self._halsning_id:
+            self._halsning_aktiv = self._halsning_avbryt = False   # the greeting is over: nothing left to cancel
+            self._halsning_id = None
         try:
             u = evt.response.usage
             itd = getattr(u, "input_token_details", None)

@@ -734,7 +734,7 @@ class Application:
         # -- see provider_options().
         self.router = build_router()
         from app.providers import okanda_device_providers
-        okanda_device_providers()  # an unknown pinned engine is a WARNING at startup, never a silent fallback
+        okanda_device_providers()  # an unknown pinned engine is an ERROR at startup and gives no session, never a silent fallback
         self.gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.gemini_model = os.environ.get("GEMINI_MODEL", "").strip()
         self.gemini_voice = os.environ.get("GEMINI_VOICE", "").strip()

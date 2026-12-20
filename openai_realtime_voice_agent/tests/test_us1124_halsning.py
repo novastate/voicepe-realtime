@@ -105,20 +105,48 @@ async def test_talar_han_forst_skickas_ingen_halsning(monkeypatch):
     assert s.sent == []
 
 
+def _delta(rid):
+    from types import SimpleNamespace
+    return SimpleNamespace(response_id=rid, delta="AAAA", item_id="i")
+
+
 @pytest.mark.asyncio
-async def test_talar_han_under_halsningen_avbryts_den_med_response_cancel_en_gang(monkeypatch):
+async def test_talar_han_under_halsningen_avbryts_just_den_med_sitt_response_id_en_gang(monkeypatch):
+    s = _service(monkeypatch)
+    monkeypatch.setattr(OpenAIRealtimeLLMService, "_handle_evt_audio_delta", AsyncMock())
+    await _vakna(s)
+    await s._handle_evt_audio_delta(_delta("resp_halsning"))     # the greeting starts to play: its id is known
+    await s._handle_evt_speech_started(None)
+    await s._handle_evt_speech_started(None)
+    assert s.sent[1:] == [{"type": "response.cancel", "response_id": "resp_halsning"}]
+
+
+@pytest.mark.asyncio
+async def test_aldrig_ett_response_cancel_utan_id_och_aldrig_efter_att_halsningen_tagit_slut(monkeypatch):
+    """A bare cancel could silence the real answer that follows (Codex #164)."""
+    from types import SimpleNamespace
+    s = _service(monkeypatch)
+    monkeypatch.setattr(OpenAIRealtimeLLMService, "_handle_evt_audio_delta", AsyncMock())
+    monkeypatch.setattr(OpenAIRealtimeLLMService, "_handle_evt_response_done", AsyncMock())
+    await _vakna(s)
+    await s._handle_evt_speech_started(None)            # before any audio: nothing to name yet, nothing is sent
+    assert [e["type"] for e in s.sent] == ["response.create"]
+    await s._handle_evt_audio_delta(_delta("resp_halsning"))   # now its id is known: cancelled, by that id
+    assert s.sent[1] == {"type": "response.cancel", "response_id": "resp_halsning"}
+    # the greeting finished by itself, then he speaks: the real answer is not touched
     s = _service(monkeypatch)
     await _vakna(s)
+    await s._handle_evt_audio_delta(_delta("resp_halsning"))
+    await s._handle_evt_response_done(SimpleNamespace(response=SimpleNamespace(id="resp_halsning", usage=None, output=[])))
     await s._handle_evt_speech_started(None)
-    await s._handle_evt_speech_started(None)
-    assert [e["type"] for e in s.sent] == ["response.create", "response.cancel"]
+    assert [e["type"] for e in s.sent] == ["response.create"]
+    assert all("response_id" in e for e in s.sent if e["type"] == "response.cancel")
 
 
 @pytest.mark.asyncio
 async def test_tal_efter_avslutad_halsning_avbryter_inget(monkeypatch):
     s = _service(monkeypatch)
     await _vakna(s)
-    s._halsning_aktiv = False                    # main's on_svar_klart / response done clears it in the real flow
     await s._handle_evt_speech_started(None)
     assert [e["type"] for e in s.sent] == ["response.create"]
 

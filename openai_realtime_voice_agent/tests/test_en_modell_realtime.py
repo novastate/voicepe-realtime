@@ -318,5 +318,11 @@ async def test_motorn_som_inte_gar_att_na_ger_en_loggrad_och_en_talad_rad_och_in
 
 def test_ett_pinnat_rum_far_ingen_router_i_sin_aterhamtning():
     src = (APP / "websocket_handler.py").read_text()
-    assert "router=(None if device_provider(connection.device_id) is not None else self.router)" in src
+    assert "connection.provider == OPENAI_REALTIME) else self.router)" in src
     assert "EnhetsRouter" not in src
+
+
+def test_en_session_med_openai_realtime_som_huvudmotor_far_ingen_router_och_byter_aldrig_motor():
+    src = (APP / "websocket_handler.py").read_text()
+    assert "OPENAI_REALTIME if (self.router is not None and getattr(self.router, \"primary\", None) == OPENAI_REALTIME)" in src
+    assert "connection.provider == OPENAI_REALTIME) else self.router)" in src

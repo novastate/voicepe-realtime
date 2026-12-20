@@ -1519,7 +1519,7 @@ class WebSocketHandler:
             provider=connection.provider or OPENAI,
             # A room pinned in DEVICE_PROVIDERS has no router: its engine failing is a log line and a spoken
             # "cannot connect", never a hand-over to another engine (Henrik 2026-12-20).
-            router=(None if device_provider(connection.device_id) is not None else self.router),
+            router=(None if (device_provider(connection.device_id) is not None or connection.provider == OPENAI_REALTIME) else self.router),
             on_failover=make_failover(connection),
             on_unreachable=lambda: self._sag_kan_inte_ansluta(connection),
         )
@@ -2568,7 +2568,10 @@ class WebSocketHandler:
         # tool-schema fetch, could come back different if another
         # connection's failure landed in that real gap, splitting the
         # transport's declared rate from the engine actually built.
-        provider = device_provider(connection.device_id) or (self.router.current() if self.router is not None else OPENAI)
+        # The one model never moves to another engine: pinned, or VOICE_PROVIDER=openai_realtime, it is that engine.
+        provider = device_provider(connection.device_id) or (
+            OPENAI_REALTIME if (self.router is not None and getattr(self.router, "primary", None) == OPENAI_REALTIME)
+            else (self.router.current() if self.router is not None else OPENAI))
         connection.provider = provider
         # Report which engine is live, right here and not in create_service:
         # status() calls current() again internally, and the comment above

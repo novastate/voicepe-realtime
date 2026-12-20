@@ -242,7 +242,7 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
 import os as _os
 
 def okanda_device_providers() -> List[str]:
-    """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as a WARNING.
+    """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as an ERROR.
 
     Called at startup. 2026-12-19: DEVICE_PROVIDERS still named an engine that a deployed main no longer had (kontoret pinned)
     and the pin was skipped without a word and the office ran Gemini with another voice for days."""
@@ -252,25 +252,26 @@ def okanda_device_providers() -> List[str]:
         if namn.strip() and motor.strip().lower() not in PROVIDERS:
             okanda.append(f"{namn.strip()}={motor.strip()}")
     for par in okanda:
-        logger.warning(f"⚠️ DEVICE_PROVIDERS: unknown engine in {par!r} — that device follows the router; known: {PROVIDERS}")
+        logger.error(f"❌ DEVICE_PROVIDERS: unknown engine in {par!r} — that device gets no session; known: {PROVIDERS}")
     return okanda
 
 
-_OKAND_VARNAD: set = set()
+class OkandMotor(RuntimeError):
+    """DEVICE_PROVIDERS names an engine this build does not have: the session does not start (no router stands in)."""
 
 
 def device_provider(device_id: str) -> Optional[str]:
-    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted or unknown engine).
+    """The engine DEVICE_PROVIDERS pins this device to, or None (the device is not listed).
 
-    An unknown engine is never followed silently: the first time per device and engine it is a WARNING."""
+    A listed engine this build does not know (a removed one, a typo) raises OkandMotor with an ERROR line: the
+    session does not start, and the router is never asked instead (Henrik 2026-12-20: no fallback)."""
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
         namn, _, motor = del_.partition("=")
-        if namn.strip() == device_id and motor.strip().lower() not in PROVIDERS:
-            if (device_id, motor.strip()) not in _OKAND_VARNAD:
-                _OKAND_VARNAD.add((device_id, motor.strip()))
-                logger.warning(f"⚠️ {device_id}: DEVICE_PROVIDERS names unknown engine {motor.strip()!r} — "
-                               f"following the router instead; known: {PROVIDERS}")
+        if namn.strip() != device_id:
             continue
-        if namn.strip() == device_id:
-            return motor.strip().lower()
+        if motor.strip().lower() not in PROVIDERS:
+            logger.error(f"❌ {device_id}: DEVICE_PROVIDERS names unknown engine {motor.strip()!r} — "
+                         f"the session does not start; known: {PROVIDERS}")
+            raise OkandMotor(f"{device_id}={motor.strip()}")
+        return motor.strip().lower()
     return None

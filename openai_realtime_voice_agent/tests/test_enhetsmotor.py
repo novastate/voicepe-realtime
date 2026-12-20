@@ -14,8 +14,21 @@ def test_en_enhet_kan_fastnaglas_pa_en_motor():
     assert device_provider("koket") == "openai_live" and device_provider("kontoret") == "gemini"
 
 
-def test_okand_enhet_och_okand_motor_foljer_routern():
-    assert device_provider("vardagsrummet") is None and device_provider("kallaren") is None
+def test_okand_enhet_foljer_routern():
+    assert device_provider("vardagsrummet") is None
+
+
+def test_en_borttagen_eller_okand_motor_ger_ingen_session_och_aldrig_routern(monkeypatch, caplog):
+    """A leftover kontoret=openai_live_11 must not send the office to the router's engine."""
+    import logging
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(providers.OkandMotor):
+        device_provider("kallaren")
+    monkeypatch.setenv("DEVICE_PROVIDERS", "koket=gemini,kontoret=openai_live_11")
+    with pytest.raises(providers.OkandMotor):
+        device_provider("kontoret")
+    assert "unknown engine 'openai_live_11'" in caplog.text and "does not start" in caplog.text
+    assert device_provider("koket") == "gemini"
 
 
 def test_utan_inställning_foljer_alla_routern(monkeypatch):
