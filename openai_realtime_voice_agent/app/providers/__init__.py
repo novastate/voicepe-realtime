@@ -240,10 +240,6 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
 # same Björn and the same tools. A device NOT listed follows the router. A listed engine that fails (or refuses a
 # wake) hands that device to the router's engine for DEVICE_PROVIDER_PAUS_MIN minutes (10), then tries again.
 import os as _os
-import time as _time
-
-_ENHET_FEL: Dict[str, float] = {}
-
 
 def okanda_device_providers() -> List[str]:
     """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as a WARNING.
@@ -264,7 +260,7 @@ _OKAND_VARNAD: set = set()
 
 
 def device_provider(device_id: str) -> Optional[str]:
-    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted, unknown engine, or failed lately).
+    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted or unknown engine).
 
     An unknown engine is never followed silently: the first time per device and engine it is a WARNING."""
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
@@ -276,28 +272,5 @@ def device_provider(device_id: str) -> Optional[str]:
                                f"following the router instead; known: {PROVIDERS}")
             continue
         if namn.strip() == device_id:
-            try:
-                paus = float(_os.environ.get("DEVICE_PROVIDER_PAUS_MIN") or 10) * 60
-            except ValueError:
-                paus = 600.0
-            if _time.monotonic() - _ENHET_FEL.get(device_id, -1e9) < paus:
-                return None
             return motor.strip().lower()
     return None
-
-
-class EnhetsRouter:
-    """What a pinned device's ConnectionRecovery sees as its router: a failure of the pinned engine is not the
-    router's business. It pauses the pin for this device and says "move to the router's engine"."""
-
-    def __init__(self, router, device_id: str):
-        self._router, self._device_id = router, device_id
-
-    async def report_failure(self, provider: str, message: str) -> str:
-        _ENHET_FEL[self._device_id] = _time.monotonic()
-        nasta = self._router.current()
-        logger.warning(f"📌 {self._device_id}: pinned engine {provider} failed ({message[:80]}) — {nasta} for a while")
-        return nasta
-
-    def __getattr__(self, namn):
-        return getattr(self._router, namn)

@@ -7,6 +7,7 @@ Everything here is specific to OpenAI's Realtime API. Nothing outside
 import asyncio
 import logging
 import os
+import time
 
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
@@ -95,12 +96,22 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
         # One model (OPENAI_REALTIME): async callable run when a response ends with spoken text and no tool call
         # in it (a finished answer). None = nothing extra.
         self.on_svar_klart = None
+        # US-1124: the wake word counts as "hej Barbro"; the model greets back when the session is ready after a wake.
+        # Set by main.py for OPENAI_REALTIME only. The greeting yields to anything he says first.
+        self.halsa_vid_start = False
+        self._halsa_vantar = False
+        self._tal_fore_halsning = False
+        self._halsning_aktiv = False
+        self._halsning_t0 = 0.0
         self._turn_end_task = None
 
     async def _ateranslut(self, forut: bool) -> None:  # SovlageMixin
         """First wake: a plain connect (the start-up seeding is still waiting for it).
         Later wakes: reset_conversation, which reconnects AND re-seeds the
         conversation this service holds, the path the 60-min cap already uses."""
+        self._halsa_vantar = self.halsa_vid_start and os.environ.get("HALSNING", "1") != "0"
+        self._tal_fore_halsning = False
+        self._halsning_t0 = time.monotonic()
         if forut:
             await self.reset_conversation()
         else:
@@ -116,7 +127,36 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
     async def _handle_evt_speech_started(self, evt):  # type: ignore[override]
         if self.on_user_turn_start is not None:
             self.on_user_turn_start()
+        await self._halsning_vik()
         await super()._handle_evt_speech_started(evt)
+
+    async def _halsning_vik(self) -> None:
+        """He speaks: no greeting is sent, or the one playing is cancelled. His turn is answered as usual."""
+        self._tal_fore_halsning = True
+        self._halsa_vantar = False
+        if self._halsning_aktiv:
+            self._halsning_aktiv = False
+            logger.info("📈 hälsning avbryts: han talar")
+            try:
+                await self._ws_send({"type": "response.cancel"})
+            except Exception as e:
+                logger.warning(f"⚠️ hälsning: response.cancel not sent ({e!r})")
+
+    async def _halsa(self) -> None:
+        """US-1124: greet right after a wake, before he has said anything. One response.create with the greeting as
+        its own instruction, no tools; speech from him (server speech_started) yields to it."""
+        if not self._halsa_vantar:
+            return
+        self._halsa_vantar = False
+        if self._tal_fore_halsning:
+            logger.info("📈 hälsning hoppas över: han talar redan")
+            return
+        from app.halsning import halsningsinstruktion, halsningstext
+        text = halsningstext(os.environ.get("HALSNING_NAMN", "").strip())
+        await self._ws_send({"type": "response.create", "response": {
+            "instructions": halsningsinstruktion(text), "tool_choice": "none"}})
+        self._halsning_aktiv = True
+        logger.info(f"📈 hälsning skickad {(time.monotonic() - self._halsning_t0) * 1000:.0f} ms efter väckning")
 
     async def _handle_evt_speech_stopped(self, evt):  # type: ignore[override]
         await super()._handle_evt_speech_stopped(evt)
@@ -153,6 +193,7 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
     )
 
     async def _handle_evt_response_done(self, evt):  # type: ignore[override]
+        self._halsning_aktiv = False   # the greeting (or any answer) is over: nothing left to cancel
         try:
             u = evt.response.usage
             itd = getattr(u, "input_token_details", None)
@@ -440,6 +481,7 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
             self._pending_reseed_messages = None
             await self._send_pending_reseed(pending)
         await super()._handle_evt_session_updated(evt)
+        await self._halsa()
 
     # Error codes that must NOT kill the realtime session. pipecat 0.0.97's
     # _receive_task_handler does `_handle_evt_error(evt); return` on EVERY

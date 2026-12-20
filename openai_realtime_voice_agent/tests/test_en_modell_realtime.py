@@ -66,6 +66,9 @@ async def test_sessionen_har_exakt_search_och_execute_och_inget_annat(monkeypatc
     # Everything the other engines would add is switched on: none of it may reach this session.
     app.enable_web_search = app.enable_disconnect_tool = True
     app.mcp_client = object()   # would be asked for HA's tools; the one-model path never asks
+    async def instr(rum=""):
+        return "PERSONA FRÅN COMMS"
+    monkeypatch.setattr(agent_api, "hamta_instruktioner", instr)
     c = DeviceConnection(device_id="kontoret", websocket=_Sock())
     c.provider = OPENAI_REALTIME
     c.phase_emitter = SimpleNamespace(phase="idle", note_follow_up_requested=lambda: None)
@@ -73,7 +76,8 @@ async def test_sessionen_har_exakt_search_och_execute_och_inget_annat(monkeypatc
     assert [t["name"] for t in service._session_properties.tools] == ["search", "execute"]
     assert sorted(n for n in service._functions if n) == ["execute", "search"]
     instr = service._session_properties.instructions
-    assert agent_api.AGENT_RAD in instr and "search" in instr and "execute" in instr
+    assert instr.startswith("PERSONA FRÅN COMMS") and "bjorn" not in instr.lower()   # Comms' text, not /bjorn, not the old tone
+    assert service.halsa_vid_start is True
     assert service.early_ack is None   # no cached "Jag kollar" clip in another voice
     assert service.on_svar_klart is not None   # the follow-up window comes from the end of an answer, not from a tool
 
@@ -227,3 +231,92 @@ def test_bana0_ligger_inte_framfor_den_enda_modellen():
     efter = src.split("# Bana 0 (raawr US-016), on either engine")[1]
     villkor = efter[efter.index("if (") : efter.index("host, port = self.bana0_stt")]
     assert "provider != OPENAI_REALTIME" in villkor and "self.bana0_stt is not None" in villkor
+
+
+# --- the persona comes from Comms, and nothing stands in for it ---------------------------------------------------------
+
+async def _instr(svar):
+    sett = []
+    async with _klient(svar, sett) as k:
+        try:
+            return await agent_api.hamta_instruktioner("kontoret", klient=k), sett
+        except agent_api.AgentInstruktionerSaknas as e:
+            return e, sett
+
+
+@pytest.mark.asyncio
+async def test_instruktionerna_hamtas_fran_comms_med_rummets_nyckel():
+    text, sett = await _instr(httpx.Response(200, json={"instruktioner": "  Du är Barbro.  "}))
+    assert text == "Du är Barbro."
+    assert str(sett[0].url) == "http://comms.test:3500/kanal/rost/kontoret/agent/instruktioner"
+    assert sett[0].method == "GET" and sett[0].headers["x-raawr-nyckel"] == "rumsnyckel"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("svar", [
+    httpx.Response(200, json={"instruktioner": ""}), httpx.Response(200, json={"instruktioner": "  "}),
+    httpx.Response(200, json={"instruktioner": 5}), httpx.Response(200, json={}), httpx.Response(200, json=["x"]),
+    httpx.Response(200, content=b"nej"), httpx.Response(404, json={"instruktioner": "Du är Barbro."}),
+    httpx.Response(503, json={"instruktioner": "Du är Barbro."}),
+])
+async def test_saknade_instruktioner_ger_fel_och_ingen_ersattning(svar, caplog):
+    caplog.set_level(logging.ERROR)
+    e, _ = await _instr(svar)
+    assert isinstance(e, agent_api.AgentInstruktionerSaknas) and "session not started" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_comms_nere_eller_utan_vag_ger_fel(monkeypatch):
+    def _nere(_r):
+        raise httpx.ConnectError("x")
+    e, _ = await _instr(_nere)
+    assert isinstance(e, agent_api.AgentInstruktionerSaknas)
+    monkeypatch.delenv("HA_API_URL")
+    with pytest.raises(agent_api.AgentInstruktionerSaknas):
+        await agent_api.hamta_instruktioner("kontoret")
+
+
+@pytest.mark.asyncio
+async def test_sessionen_startar_inte_utan_instruktioner(monkeypatch):
+    app = _bare_app(OPENAI_REALTIME)
+    app.model, app.voice, app.openai_api_key = "gpt-realtime-2", "marin", "k"
+    from app.device_registry import DeviceConnection
+
+    async def saknas(rum=""):
+        raise agent_api.AgentInstruktionerSaknas("x")
+    monkeypatch.setattr(agent_api, "hamta_instruktioner", saknas)
+    c = DeviceConnection(device_id="kontoret", websocket=None)
+    c.provider = OPENAI_REALTIME
+    with pytest.raises(agent_api.AgentInstruktionerSaknas):
+        await app.create_service(c)
+    assert app.session_manager.get_current_service("kontoret") is None
+
+
+# --- no hand-over to another engine for a pinned room -------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_motorn_som_inte_gar_att_na_ger_en_loggrad_och_en_talad_rad_och_ingen_flytt(caplog):
+    from app.websocket_handler import ConnectionRecovery, WebSocketHandler
+    sagt = []
+    h = WebSocketHandler.__new__(WebSocketHandler)
+
+    async def say(text, device, **k):
+        sagt.append((text, device))
+    h.say = say
+    caplog.set_level(logging.WARNING)
+    c = SimpleNamespace(device_id="kontoret", provider=OPENAI_REALTIME)
+    flyttad = []
+
+    async def flytt():
+        flyttad.append(1)
+    rec = ConnectionRecovery(SimpleNamespace(), provider=OPENAI_REALTIME, router=None, on_failover=flytt,
+                             on_unreachable=lambda: h._sag_kan_inte_ansluta(c))
+    assert await rec._report("socket closed") is False
+    assert sagt == [("Jag kan inte ansluta just nu.", "kontoret")]
+    assert "cannot connect — no fallback" in caplog.text and flyttad == []
+
+
+def test_ett_pinnat_rum_far_ingen_router_i_sin_aterhamtning():
+    src = (APP / "websocket_handler.py").read_text()
+    assert "router=(None if device_provider(connection.device_id) is not None else self.router)" in src
+    assert "EnhetsRouter" not in src

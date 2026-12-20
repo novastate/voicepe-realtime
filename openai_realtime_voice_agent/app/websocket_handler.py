@@ -25,7 +25,6 @@ from app.multi_client_transport import MixedFastAPIWebsocketTransport
 from app.loggtext import dolj
 from app.providers import (
     GEMINI,
-    EnhetsRouter,
     OPENAI,
     OPENAI_LIVE,
     OPENAI_REALTIME,
@@ -311,8 +310,10 @@ class ConnectionRecovery(FrameProcessor):
     REFRESH_CHECK_S = 60.0    # poll cadence of the background check
 
     def __init__(self, openai_service, emit_idle=None, phase_emitter=None,
-                 provider="openai", router=None, on_failover=None, maskin=None, **kwargs):
+                 provider="openai", router=None, on_failover=None, maskin=None, on_unreachable=None, **kwargs):
         super().__init__(**kwargs)
+        # Async callable(): the engine cannot be reached and there is no router to move to (a pinned room): log + say so.
+        self._on_unreachable = on_unreachable
         self._service = openai_service
         # The only way the engine is woken or put to sleep (app/session_state.py).
         self._maskin = maskin or SessionMaskin("recovery")
@@ -590,6 +591,8 @@ class ConnectionRecovery(FrameProcessor):
         Returns True only when a failover was actually carried out.
         """
         if self._router is None:
+            if self._on_unreachable is not None:
+                await self._on_unreachable()
             return False
         after = await self._router.report_failure(self._provider, message)
         if after == self._provider:
@@ -866,13 +869,15 @@ class ConnectionRecovery(FrameProcessor):
         try:
             if await asyncio.wait_for(self._maskin.vakna(self._service), self.VAKNA_TIMEOUT_S):
                 self._connected_at = time.monotonic()
+            elif self._router is None and self._on_unreachable is not None and getattr(self._service, "sover", False):
+                # A pinned room (no router) whose engine did not come up: no other engine, the speaker says so.
+                await self._on_unreachable()
             elif getattr(self._service, "vagran", None) and self._router is not None:
                 # OpenAI Live refused this wake (the other speaker holds its one
                 # session, its daily cap is used, or it could not connect / start
                 # in time), or Gemini did (the account's spending cap is reached).
-                # Minimal fallback: report it so the router moves on (a pinned
-                # device's EnhetsRouter pauses the pin for DEVICE_PROVIDER_PAUS_MIN),
-                # and rebuild this connection on that engine; he wakes it again.
+                # Minimal fallback: report it so the router moves on (never for a
+                # pinned room: it has no router), and rebuild this connection on that engine; he wakes it again.
                 # ponytail: a per-wake fallback would keep this utterance; build it
                 # if Live becomes the primary.
                 await self._flytta_efter_vagran(self._service.vagran)
@@ -881,6 +886,11 @@ class ConnectionRecovery(FrameProcessor):
             # half-open socket closes, its lock is released, the minutes are
             # counted, and the next wake tries again (review of US-025).
             logger.warning(f"⚠️ cloud connect on wake took over {self.VAKNA_TIMEOUT_S:.0f}s — asleep again")
+            if self._router is None and self._on_unreachable is not None:
+                try:
+                    await self._on_unreachable()
+                except Exception as e:
+                    logger.warning(f"⚠️ could not say that the engine is unreachable: {e!r}")
             sov_begaran = getattr(self._service, "sov_begaran", None)
             if sov_begaran is not None:
                 try:
@@ -1273,6 +1283,18 @@ class WebSocketHandler:
 
     WEDGE_TIMEOUT_S = 12.0
     
+    KAN_INTE_ANSLUTA = "Jag kan inte ansluta just nu."
+
+    async def _sag_kan_inte_ansluta(self, connection) -> None:
+        """The pinned engine cannot be reached: one log line and one short spoken line. No other engine takes over."""
+        logger.warning(f"📴 {connection.device_id}: engine {connection.provider} cannot connect — no fallback, the speaker says so")
+        if self.say is None:
+            return
+        try:
+            await self.say(self.KAN_INTE_ANSLUTA, connection.device_id)
+        except Exception as e:
+            logger.warning(f"⚠️ could not say that the engine is unreachable: {e!r}")
+
     def __init__(
         self,
         host: str = "0.0.0.0",
@@ -1495,9 +1517,11 @@ class WebSocketHandler:
             # make_failover's docstring for why a teardown+reconnect and not
             # an in-place service swap.
             provider=connection.provider or OPENAI,
-            router=(EnhetsRouter(self.router, connection.device_id)
-                    if self.router is not None and connection.provider != self.router.current() else self.router),
+            # A room pinned in DEVICE_PROVIDERS has no router: its engine failing is a log line and a spoken
+            # "cannot connect", never a hand-over to another engine (Henrik 2026-12-20).
+            router=(None if device_provider(connection.device_id) is not None else self.router),
             on_failover=make_failover(connection),
+            on_unreachable=lambda: self._sag_kan_inte_ansluta(connection),
         )
         # connection.provider was decided once in serve_connection, before
         # the transport was even built, and create_service (which built

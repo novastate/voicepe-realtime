@@ -825,7 +825,7 @@ class Application:
         probe = getattr(connection, "speaker_probe", None)
         return probe.name_for(probe.gate_speaker()) if probe else None
     
-    def provider_options(self, provider: str, rum: str = ""):
+    def provider_options(self, provider: str, rum: str = "", agent_text: str = ""):
         """The knobs for one engine, from the add-on options.
 
         Args:
@@ -835,9 +835,8 @@ class Application:
         Returns:
             A ProviderOptions. The TONE is the same for every engine: the shared
             rules (gemensam_ton.TON_GEMENSAM) come before Core's text. Not the rest:
-            OPENAI_REALTIME (one model) gets the tone, Core's text, the language rule and
-            today, then the two-tool line (agent_api.instruktion), but no tool-bound
-            additions (fraga_core, klockan_nu, memory, AVBROTT). Gemini, xAI and OpenAI realtime get
+            OPENAI_REALTIME (one model) gets Comms' instructions (`agent_text`), the language rule
+            and today, nothing tool-bound of ours. Gemini, xAI and OpenAI realtime get
             _instructions(rum): the shared tone, Core's text, the language rule,
             AVBROTT per room, memory/skills, the tool additions and today.
         """
@@ -852,8 +851,9 @@ class Application:
                 api_key=self.openai_api_key,
                 model=self.model,
                 voice=self.voice,
-                instructions=agent_api.instruktion(
-                    TON_GEMENSAM + self.instructions + SPRAKLAS + self.idag.block()),
+                # The persona and the tool line come from Comms (agent_api.hamta_instruktioner); only the language
+                # rule and today are added here.
+                instructions=agent_text + SPRAKLAS + self.idag.block(),
                 max_output_tokens=self.max_output_tokens,
                 speed=self.openai_speed,
                 noise_reduction=self.noise_reduction,
@@ -1024,7 +1024,8 @@ class Application:
             self._pipeline_lock = asyncio.Lock()
 
         async with self._pipeline_lock:
-            await self._uppdatera_karna()
+            if connection.provider != "openai_realtime":
+                await self._uppdatera_karna()
             if skills.lage() and connection.provider != "openai_realtime":
                 if self.skills_katalog is None:
                     self.skills_katalog, self.skills_text = skills.Katalog(), {}
@@ -1131,7 +1132,11 @@ class Application:
             # across two different engines.
             provider = connection.provider
             rum = getattr(connection, "device_id", "") or ""
-            options = self.provider_options(provider, rum)
+            agent_text = ""
+            if ett_modell:
+                # No Comms text = no session (raises AgentInstruktionerSaknas; nothing else stands in).
+                agent_text = await agent_api.hamta_instruktioner(rum)
+            options = self.provider_options(provider, rum, agent_text)
             if not options.api_key:
                 logger.error(f"❌ no API key configured for {provider}")
             if skills.lage() and not ett_modell:  # US-098: the house only through comms' two meta tools, plus the speaker's own
@@ -1146,7 +1151,7 @@ class Application:
                     await asyncio.wait_for(self.idag.refresh(), 3.0)
                 except Exception as e:
                     logger.warning(f"⚠️ Idag: no weather/calendar for this session ({e!r})")
-                options = self.provider_options(provider, rum)
+                options = self.provider_options(provider, rum, agent_text)
             if connection.ha_verktyg_saknas and not ett_modell:   # one model: no HA tools of its own
                 options.instructions += HA_VERKTYG_SAKNAS
             options.rum = rum
@@ -1181,6 +1186,7 @@ class Application:
                         emitter.note_follow_up_requested()
 
                 service.on_svar_klart = _klar_med_uppfoljning
+                service.halsa_vid_start = True   # US-1124: the wake word is the greeting
 
                 def _tur_borjar():
                     connection.tur_nr += 1   # a new heard turn = a new turn id for Core's per-turn count

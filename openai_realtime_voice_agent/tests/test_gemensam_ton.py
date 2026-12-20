@@ -1,25 +1,13 @@
 """One tone for every engine (Henrik 2026-12-03: kitchen on Gemini and office on the other engine "ska vara samma").
 
-The shared parts (app/providers/gemensam_ton.TON_DELAR) must be in the final instruction of BOTH engines (Gemini in the
-kitchen, gpt-realtime in the office), before Core's text.
+The shared parts (app/providers/gemensam_ton.TON_DELAR) must be in the final instruction of BOTH engines (the kitchen's Gemini; the office's one model takes Comms' own persona instead, see test_en_modell_realtime), before Core's text.
 """
 from types import SimpleNamespace
 
 from app import main
-from app.providers import GEMINI, OPENAI_REALTIME, gemensam_ton
+from app.providers import GEMINI, gemensam_ton
 
 KARNA = "Du är Björn, husets björn."
-
-def _realtime_instruktion(monkeypatch):
-    app = main.Application()
-    for name, value in dict(
-        instructions=KARNA, openai_api_key="k", model="gpt-realtime-2", voice="marin", max_output_tokens=None,
-        openai_speed=1.0, noise_reduction="", vad_eagerness="medium", interrupt_response=True,
-        transcription_model="gpt-4o-transcribe", transcription_language="sv", idag=SimpleNamespace(block=lambda: "IDAG"),
-    ).items():
-        setattr(app, name, value)
-    return app.provider_options(OPENAI_REALTIME, "kontoret").instructions
-
 
 def _gemini_instruktion(monkeypatch, rum=""):
     monkeypatch.setattr(main.skills, "lage", lambda: "")
@@ -28,8 +16,7 @@ def _gemini_instruktion(monkeypatch, rum=""):
 
 
 def test_bada_motorerna_har_alla_gemensamma_delar_fore_karnan(monkeypatch):
-    for namn, text in (("realtime", _realtime_instruktion(monkeypatch)),
-                       ("gemini", _gemini_instruktion(monkeypatch))):
+    for namn, text in (("gemini", _gemini_instruktion(monkeypatch)),):
         assert gemensam_ton.saknade_delar(text) == [], namn
         assert text.index(gemensam_ton.TON_PERSON) < text.index(KARNA), namn
         assert text.index(gemensam_ton.TON_KARNA_RUBRIK) < text.index(KARNA), namn
