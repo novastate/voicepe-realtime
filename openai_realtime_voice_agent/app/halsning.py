@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("Europe/Stockholm")
 
 
-def halsningstext(namn: str = "Henrik", nu: Optional[datetime] = None) -> str:
+def halsningstext(namn: str = "", nu: Optional[datetime] = None) -> str:
     """Short greeting plus one question, varied by the hour. No name = no name (nobody is assumed)."""
     nu = nu.astimezone(TZ) if nu is not None and nu.tzinfo else (nu or datetime.now(TZ))
     h = nu.hour
