@@ -25,9 +25,10 @@ from app.multi_client_transport import MixedFastAPIWebsocketTransport
 from app.loggtext import dolj
 from app.providers import (
     GEMINI,
+    EnhetsRouter,
     OPENAI,
     OPENAI_LIVE,
-    OPENAI_REALTIME,
+    OPENAI_LIVE_11,
     bana0_hit,
     bana0_miss,
     device_provider,
@@ -67,6 +68,82 @@ def tur_utan_vackning(sedan_idle_s: float, sedan_vakning_s: float, grans_s: "flo
 
 
 TUR_TEXT_VANTA_S = 1.0   # GEMINI_EGEN_TUR: a tool call just after an interruption waits this long for the engine's own text of the turn
+
+
+def koppla_live11(service, connection, phase_emitter, serializer) -> None:
+    """VOICE_PROVIDER=openai_live_11: Live runs the conversation; what stays ours is the same as under GEMINI_EGEN_TUR.
+
+    - The room is not sent when nobody woke him and no reply is recent (silence is sent instead: the stream stays
+      continuous, OPS-01).
+    - The device's phase while he replies, and the interruption mark the echo guard reads.
+    - The echo guard on delegations (TASK-03): a request that sounds like his own last reply, or unclear speech right
+      after an interruption, is not handed to Core (eko_vakt.veto_verktyg, the same rule the tools have elsewhere).
+    """
+    def _vaken() -> bool:
+        sedan_idle = time.monotonic() - phase_emitter.idle_since if getattr(phase_emitter, "idle_since", 0.0) else -1.0
+        rec = getattr(connection, "recovery", None)
+        sedan_vakning = time.monotonic() - rec._last_wake if rec is not None else 0.0
+        return not tur_utan_vackning(sedan_idle, sedan_vakning, None, serializer.sedan_svar())
+
+    def _motor_avbrott() -> None:
+        connection.barge_in_t = time.monotonic()
+        connection.barge_tur = True
+
+    def _vakt(text: str):
+        t = getattr(connection, "barge_in_t", None)
+        # What he is saying now counts too, not only his finished replies (Grok 2026-11-28).
+        hans = getattr(service, "_bjorn", "") or next(
+            (h["text"] for h in reversed(getattr(service, "historik", [])) if h.get("roll") == "assistant"), "")
+        return eko_vakt.veto_verktyg(phase_emitter.phase, getattr(phase_emitter, "idle_since", 0.0),
+                                     (time.monotonic() - t) if t else None, text, hans)
+
+    service.slapp_ljud = _vaken
+    service.svarar = lambda: phase_emitter.phase == "replying"
+    service.on_motor_avbrott = _motor_avbrott
+    service.vakt = _vakt
+    service.halsa_vid_start = True   # US-1124: the wake word is the greeting, greet back at once
+    async def _lyssna_igen() -> None:
+        if phase_emitter.phase == "thinking" and not getattr(service, "_reply_open", False):
+            await phase_emitter._emit("listening")
+
+    service.on_inget_svar = _lyssna_igen
+    service.early_ack = None   # round 4: Live says its own acknowledgement, never a cached clip in another engine's voice
+
+    # Round 3 (Henrik 2026-11-28: "jag pratar in på svaret och inget händer"): Gemini asks for the follow-up window with
+    # its request_follow_up tool; 1.1 has no tools, so the device got no window after any answer (0 'request_follow_up
+    # sent' in 3 h). Every finished answer in an open session asks for it, through the same PhaseEmitter path, so
+    # the device opens its mic after the answer's audio has played. A goodbye closes it, as the Core text says.
+    orig = getattr(service, "_on_turn_complete", None)
+
+    async def _klar_med_uppfoljning():
+        if (os.environ.get("LIVE11_NOJD_STANGER", "1") != "0" and not getattr(service, "sover", False)
+                and service.anv_avslutade()):
+            # Round 5: HIS thanks/praise/that-is-all ends it. No window; the device closes its session at once (idle with
+            # followup:false, the firmware's own "no window" flag) and the engine sleeps now, not 30 s later.
+            logger.info("📈 live11 avslut: användaren var nöjd, inget fönster, sessionen vilar")
+            if orig is not None:
+                await orig()
+            skicka = getattr(connection, "send_json", None)
+            if skicka is not None:
+                try:
+                    await skicka({"type": "phase", "value": "idle", "followup": False})
+                    phase_emitter._current = "idle"   # its own debounced idle is then a duplicate, not a new window
+                    phase_emitter.idle_since = time.monotonic()   # what _emit would have set (Opus review r5)
+                except Exception as e:
+                    logger.warning(f"⚠️ live11: closing idle not sent ({e!r})")
+            asyncio.get_running_loop().create_task(service.sov_begaran("användaren avslutade"))
+            return
+        if os.environ.get("LIVE11_UPPFOLJNING", "1") != "0" and not getattr(service, "sover", False):
+            if service.avsked():
+                logger.info("📈 live11 uppföljning: inget fönster efter ett avsked")
+            elif not service.ville_prata():
+                logger.info("📈 live11 uppföljning: inget fönster, ingen hade sagt något sedan förra")
+            else:
+                phase_emitter.note_follow_up_requested()
+        if orig is not None:
+            await orig()
+
+    service._on_turn_complete = _klar_med_uppfoljning
 
 
 def koppla_egen_tur(service, connection, phase_emitter, serializer) -> None:
@@ -151,7 +228,7 @@ def idle_debounce_for(provider: str) -> float:
             return max(0.0, float(env) / 1000.0)
         except ValueError:
             pass
-    return 1.5 if provider in (OPENAI_LIVE,) else 0.6
+    return 1.5 if provider in (OPENAI_LIVE, "openai_live_11") else 0.6
 
 class SessionActivityTracker(FrameProcessor):
     """Processor that tracks session activity by monitoring audio frames."""
@@ -310,10 +387,8 @@ class ConnectionRecovery(FrameProcessor):
     REFRESH_CHECK_S = 60.0    # poll cadence of the background check
 
     def __init__(self, openai_service, emit_idle=None, phase_emitter=None,
-                 provider="openai", router=None, on_failover=None, maskin=None, on_unreachable=None, **kwargs):
+                 provider="openai", router=None, on_failover=None, maskin=None, **kwargs):
         super().__init__(**kwargs)
-        # Async callable(): the engine cannot be reached and there is no router to move to (a pinned room): log + say so.
-        self._on_unreachable = on_unreachable
         self._service = openai_service
         # The only way the engine is woken or put to sleep (app/session_state.py).
         self._maskin = maskin or SessionMaskin("recovery")
@@ -591,8 +666,6 @@ class ConnectionRecovery(FrameProcessor):
         Returns True only when a failover was actually carried out.
         """
         if self._router is None:
-            if self._on_unreachable is not None:
-                await self._on_unreachable()
             return False
         after = await self._router.report_failure(self._provider, message)
         if after == self._provider:
@@ -869,15 +942,13 @@ class ConnectionRecovery(FrameProcessor):
         try:
             if await asyncio.wait_for(self._maskin.vakna(self._service), self.VAKNA_TIMEOUT_S):
                 self._connected_at = time.monotonic()
-            elif self._router is None and self._on_unreachable is not None and getattr(self._service, "sover", False):
-                # A pinned room (no router) whose engine did not come up: no other engine, the speaker says so.
-                await self._on_unreachable()
             elif getattr(self._service, "vagran", None) and self._router is not None:
                 # OpenAI Live refused this wake (the other speaker holds its one
                 # session, its daily cap is used, or it could not connect / start
                 # in time), or Gemini did (the account's spending cap is reached).
-                # Minimal fallback: report it so the router moves on (never for a
-                # pinned room: it has no router), and rebuild this connection on that engine; he wakes it again.
+                # Minimal fallback: report it so the router moves on (a pinned
+                # device's EnhetsRouter pauses the pin for DEVICE_PROVIDER_PAUS_MIN),
+                # and rebuild this connection on that engine; he wakes it again.
                 # ponytail: a per-wake fallback would keep this utterance; build it
                 # if Live becomes the primary.
                 await self._flytta_efter_vagran(self._service.vagran)
@@ -886,11 +957,6 @@ class ConnectionRecovery(FrameProcessor):
             # half-open socket closes, its lock is released, the minutes are
             # counted, and the next wake tries again (review of US-025).
             logger.warning(f"⚠️ cloud connect on wake took over {self.VAKNA_TIMEOUT_S:.0f}s — asleep again")
-            if self._router is None and self._on_unreachable is not None:
-                try:
-                    await self._on_unreachable()
-                except Exception as e:
-                    logger.warning(f"⚠️ could not say that the engine is unreachable: {e!r}")
             sov_begaran = getattr(self._service, "sov_begaran", None)
             if sov_begaran is not None:
                 try:
@@ -899,7 +965,7 @@ class ConnectionRecovery(FrameProcessor):
                     logger.warning(f"⚠️ sleep after a timed-out wake failed: {e!r}")
             # OpenAI Live does not heal itself: a wake that hangs is a refusal, or the pinned office stays on an engine
             # that never answers (P1, Codex review of #162). Gemini repairs itself (_SELF_HEALS) and is left as before.
-            if self._provider in (OPENAI_LIVE,) and self._router is not None:
+            if self._provider in (OPENAI_LIVE, OPENAI_LIVE_11) and self._router is not None:
                 self._service.vagran = "timeout"
                 await self._flytta_efter_vagran("timeout")
 
@@ -1283,18 +1349,6 @@ class WebSocketHandler:
 
     WEDGE_TIMEOUT_S = 12.0
     
-    KAN_INTE_ANSLUTA = "Jag kan inte ansluta just nu."
-
-    async def _sag_kan_inte_ansluta(self, connection) -> None:
-        """The pinned engine cannot be reached: one log line and one short spoken line. No other engine takes over."""
-        logger.warning(f"📴 {connection.device_id}: engine {connection.provider} cannot connect — no fallback, the speaker says so")
-        if self.say is None:
-            return
-        try:
-            await self.say(self.KAN_INTE_ANSLUTA, connection.device_id)
-        except Exception as e:
-            logger.warning(f"⚠️ could not say that the engine is unreachable: {e!r}")
-
     def __init__(
         self,
         host: str = "0.0.0.0",
@@ -1517,11 +1571,9 @@ class WebSocketHandler:
             # make_failover's docstring for why a teardown+reconnect and not
             # an in-place service swap.
             provider=connection.provider or OPENAI,
-            # A room pinned in DEVICE_PROVIDERS has no router: its engine failing is a log line and a spoken
-            # "cannot connect", never a hand-over to another engine (Henrik 2026-12-20).
-            router=(None if (device_provider(connection.device_id) is not None or connection.provider == OPENAI_REALTIME) else self.router),
+            router=(EnhetsRouter(self.router, connection.device_id)
+                    if self.router is not None and connection.provider != self.router.current() else self.router),
             on_failover=make_failover(connection),
-            on_unreachable=lambda: self._sag_kan_inte_ansluta(connection),
         )
         # connection.provider was decided once in serve_connection, before
         # the transport was even built, and create_service (which built
@@ -1843,7 +1895,6 @@ class WebSocketHandler:
         provider = connection.provider or OPENAI
         if (
             self.bana0_stt is not None
-            and provider != OPENAI_REALTIME   # one model: no fast road in front of it, it hears every turn itself
             and serializer is not None
             and hasattr(openai_service, "on_user_turn_end")
         ):
@@ -2218,6 +2269,9 @@ class WebSocketHandler:
                 openai_service.on_user_turn_pre_end = _pre_end
             serializer.is_replying = lambda: phase_emitter.phase == "replying"
 
+        if getattr(openai_service, "live11", False) and serializer is not None:
+            koppla_live11(openai_service, connection, phase_emitter, serializer)
+
         # Google dropped the socket with a turn in flight (1011, 2026-10-02
         # 14:30:47: the wake got nothing back). The engine reconnects on its
         # own; he gets told, through the add-on's own TTS lane, not silence.
@@ -2568,10 +2622,7 @@ class WebSocketHandler:
         # tool-schema fetch, could come back different if another
         # connection's failure landed in that real gap, splitting the
         # transport's declared rate from the engine actually built.
-        # The one model never moves to another engine: pinned, or VOICE_PROVIDER=openai_realtime, it is that engine.
-        provider = device_provider(connection.device_id) or (
-            OPENAI_REALTIME if (self.router is not None and getattr(self.router, "primary", None) == OPENAI_REALTIME)
-            else (self.router.current() if self.router is not None else OPENAI))
+        provider = device_provider(connection.device_id) or (self.router.current() if self.router is not None else OPENAI)
         connection.provider = provider
         # Report which engine is live, right here and not in create_service:
         # status() calls current() again internally, and the comment above
