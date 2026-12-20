@@ -137,7 +137,7 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
     # Live has no silent context restore and no speaker note (yet).
     _session = None
     _context = None
-    # The first-sound buffer's knob (see _ljud_ut); openai_live_11 keeps its own, smaller one.
+    # The first-sound buffer's knob (see _ljud_ut).
     PREBUF_ENV, PREBUF_DEFAULT = "OPENAI_LIVE_PREBUF_S", 0.7
     PREBUF_MAX_ENV, PREBUF_MAX_DEFAULT = "OPENAI_LIVE_PREBUF_MAX_S", 1.2
     _needs_turn_complete_message = False

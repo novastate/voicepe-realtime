@@ -1,27 +1,13 @@
-"""One tone for every engine (Henrik 2026-12-03: kitchen on Gemini and office on gpt-live-1.1 "ska vara samma").
+"""One tone for every engine (Henrik 2026-12-03: kitchen on Gemini and office on the other engine "ska vara samma").
 
-The shared parts (app/providers/gemensam_ton.TON_DELAR) must be in the final instruction of BOTH engines, before
-Core's text, and gpt-live-1.1's prompt must be byte for byte what it was before the parts were moved out.
+The shared parts (app/providers/gemensam_ton.TON_DELAR) must be in the final instruction of BOTH engines (the kitchen's Gemini; the office's one model takes Comms' own persona instead, see test_en_modell_realtime), before Core's text.
 """
-import hashlib
 from types import SimpleNamespace
 
 from app import main
-from app.providers import GEMINI, OPENAI_LIVE_11, ProviderOptions, build_service, gemensam_ton, openai_live_11
+from app.providers import GEMINI, gemensam_ton
 
 KARNA = "Du är Björn, husets björn."
-
-# sha256 of LIVE11_HUVUD + LIVE11_POLICY + "\n" + KARNA as built by commit a3935a9 (before the refactor).
-LIVE11_FORE_SHA = "73456dd64816467b06b817f4c1881a245a3b658af6766c7cfd71873d993c3353"
-
-
-def _live11_instruktion(monkeypatch, tmp_path):
-    monkeypatch.setenv("LIVE11_ROST_FIL", str(tmp_path / "rost.json"))
-    monkeypatch.setattr(openai_live_11, "_ROST_MINNE", {"nr": -1})
-    opts = ProviderOptions(api_key="k", model="", voice="", instructions=KARNA)
-    s = build_service(OPENAI_LIVE_11, opts, [])
-    return s.session_config()["instructions"]
-
 
 def _gemini_instruktion(monkeypatch, rum=""):
     monkeypatch.setattr(main.skills, "lage", lambda: "")
@@ -29,14 +15,8 @@ def _gemini_instruktion(monkeypatch, rum=""):
     return main.Application._instructions(app, rum)
 
 
-def test_live11_prompten_ar_ordagrant_oforandrad(monkeypatch, tmp_path):
-    text = _live11_instruktion(monkeypatch, tmp_path)
-    assert hashlib.sha256(text.encode()).hexdigest() == LIVE11_FORE_SHA
-
-
-def test_bada_motorerna_har_alla_gemensamma_delar_fore_karnan(monkeypatch, tmp_path):
-    for namn, text in (("live11", _live11_instruktion(monkeypatch, tmp_path)),
-                       ("gemini", _gemini_instruktion(monkeypatch))):
+def test_bada_motorerna_har_alla_gemensamma_delar_fore_karnan(monkeypatch):
+    for namn, text in (("gemini", _gemini_instruktion(monkeypatch)),):
         assert gemensam_ton.saknade_delar(text) == [], namn
         assert text.index(gemensam_ton.TON_PERSON) < text.index(KARNA), namn
         assert text.index(gemensam_ton.TON_KARNA_RUBRIK) < text.index(KARNA), namn

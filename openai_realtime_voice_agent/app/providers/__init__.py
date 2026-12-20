@@ -20,26 +20,27 @@ XAI = "xai"
 # side of every branch below (no raw Realtime events; it sleeps instead of
 # being repaired - providers/openai_live.py).
 OPENAI_LIVE = "openai_live"
-# gpt-live-1.1 (branch live-gpt-11, 2026-11-28): native full duplex, Live's own turn-taking, client delegation to
-# Comms/Core. Only when named (VOICE_PROVIDER / VOICE_PROVIDERS / DEVICE_PROVIDERS); nothing else changes.
-OPENAI_LIVE_11 = "openai_live_11"
-PROVIDERS = (OPENAI, GEMINI, XAI, OPENAI_LIVE, OPENAI_LIVE_11)
+# One model in the room (Henrik 2026-12-20): gpt-realtime hears, chooses `search`/`execute` against Core's agent API
+# (app/agent_api.py) and speaks. The same module as OPENAI (providers/openai_realtime.py), but exactly two tools, no bana 0,
+# no fast road and no second model. It replaced gpt-live-1.1 with its delegation to Comms' /fraga (rollback = git revert).
+OPENAI_REALTIME = "openai_realtime"
+PROVIDERS = (OPENAI, GEMINI, XAI, OPENAI_LIVE, OPENAI_REALTIME)
 
 # What each engine wants the microphone audio to be. The device produces
 # 16 kHz; OpenAI needs it raised, Gemini takes it as it is. Both answer with
 # 24 kHz, which is what the pipeline already plays.
-_INPUT_RATE = {OPENAI: 24000, GEMINI: 16000, XAI: 24000, OPENAI_LIVE: 24000, OPENAI_LIVE_11: 24000}
+_INPUT_RATE = {OPENAI: 24000, GEMINI: 16000, XAI: 24000, OPENAI_LIVE: 24000, OPENAI_REALTIME: 24000}
 
 # pipecat's OpenAI Realtime service has no reconnect logic; a dead socket
 # floods ErrorFrames forever. The Gemini service has _reconnect,
 # _handle_connection_error and session resumption, so it repairs itself and
 # ConnectionRecovery must keep its hands off.
-_SELF_HEALS = {OPENAI: False, GEMINI: True, XAI: False, OPENAI_LIVE: True, OPENAI_LIVE_11: True}
+_SELF_HEALS = {OPENAI: False, GEMINI: True, XAI: False, OPENAI_LIVE: True, OPENAI_REALTIME: False}
 
 # Raw client events are OpenAI Realtime's own protocol. Gemini Live has no
 # equivalent, so anything sent that way reaches one engine and vanishes on the
 # other -- which is how the speaker's name silently stopped reaching the model.
-_CLIENT_EVENTS = {OPENAI: True, GEMINI: False, XAI: True, OPENAI_LIVE: False, OPENAI_LIVE_11: False}
+_CLIENT_EVENTS = {OPENAI: True, GEMINI: False, XAI: True, OPENAI_LIVE: False, OPENAI_REALTIME: True}
 
 
 @dataclass
@@ -215,7 +216,7 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
     from app.early_ack import with_ack_hint
     tools = with_ack_hint(tools)
     from app.providers.sovlage import SovlageMixin, sovlage_pa
-    if _known(provider) == OPENAI:
+    if _known(provider) in (OPENAI, OPENAI_REALTIME):
         from app.providers import openai_realtime
         service = openai_realtime.build(options, tools)
     elif provider == XAI:
@@ -224,9 +225,6 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
     elif provider == OPENAI_LIVE:
         from app.providers import openai_live
         service = openai_live.build(options, tools)
-    elif provider == OPENAI_LIVE_11:
-        from app.providers import openai_live_11
-        service = openai_live_11.build(options, tools)
     else:
         from app.providers import gemini_live
         service = gemini_live.build(options, tools)
@@ -242,64 +240,38 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
 # same Björn and the same tools. A device NOT listed follows the router. A listed engine that fails (or refuses a
 # wake) hands that device to the router's engine for DEVICE_PROVIDER_PAUS_MIN minutes (10), then tries again.
 import os as _os
-import time as _time
-
-_ENHET_FEL: Dict[str, float] = {}
-
 
 def okanda_device_providers() -> List[str]:
-    """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as a WARNING.
+    """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as an ERROR.
 
-    Called at startup. 2026-12-19: DEVICE_PROVIDERS still said kontoret=openai_live_11 after a deploy of a main
-    without that engine; the pin was skipped without a word and the office ran Gemini with another voice for days."""
+    Called at startup. 2026-12-19: DEVICE_PROVIDERS still named an engine that a deployed main no longer had (kontoret pinned)
+    and the pin was skipped without a word and the office ran Gemini with another voice for days."""
     okanda = []
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
         namn, _, motor = del_.partition("=")
         if namn.strip() and motor.strip().lower() not in PROVIDERS:
             okanda.append(f"{namn.strip()}={motor.strip()}")
     for par in okanda:
-        logger.warning(f"⚠️ DEVICE_PROVIDERS: unknown engine in {par!r} — that device follows the router; known: {PROVIDERS}")
+        logger.error(f"❌ DEVICE_PROVIDERS: unknown engine in {par!r} — that device gets no session; known: {PROVIDERS}")
     return okanda
 
 
-_OKAND_VARNAD: set = set()
+class OkandMotor(RuntimeError):
+    """DEVICE_PROVIDERS names an engine this build does not have: the session does not start (no router stands in)."""
 
 
 def device_provider(device_id: str) -> Optional[str]:
-    """The engine DEVICE_PROVIDERS pins this device to, or None (unlisted, unknown engine, or failed lately).
+    """The engine DEVICE_PROVIDERS pins this device to, or None (the device is not listed).
 
-    An unknown engine is never followed silently: the first time per device and engine it is a WARNING."""
+    A listed engine this build does not know (a removed one, a typo) raises OkandMotor with an ERROR line: the
+    session does not start, and the router is never asked instead (Henrik 2026-12-20: no fallback)."""
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
         namn, _, motor = del_.partition("=")
-        if namn.strip() == device_id and motor.strip().lower() not in PROVIDERS:
-            if (device_id, motor.strip()) not in _OKAND_VARNAD:
-                _OKAND_VARNAD.add((device_id, motor.strip()))
-                logger.warning(f"⚠️ {device_id}: DEVICE_PROVIDERS names unknown engine {motor.strip()!r} — "
-                               f"following the router instead; known: {PROVIDERS}")
+        if namn.strip() != device_id:
             continue
-        if namn.strip() == device_id:
-            try:
-                paus = float(_os.environ.get("DEVICE_PROVIDER_PAUS_MIN") or 10) * 60
-            except ValueError:
-                paus = 600.0
-            if _time.monotonic() - _ENHET_FEL.get(device_id, -1e9) < paus:
-                return None
-            return motor.strip().lower()
+        if motor.strip().lower() not in PROVIDERS:
+            logger.error(f"❌ {device_id}: DEVICE_PROVIDERS names unknown engine {motor.strip()!r} — "
+                         f"the session does not start; known: {PROVIDERS}")
+            raise OkandMotor(f"{device_id}={motor.strip()}")
+        return motor.strip().lower()
     return None
-
-
-class EnhetsRouter:
-    """What a pinned device's ConnectionRecovery sees as its router: a failure of the pinned engine is not the
-    router's business. It pauses the pin for this device and says "move to the router's engine"."""
-
-    def __init__(self, router, device_id: str):
-        self._router, self._device_id = router, device_id
-
-    async def report_failure(self, provider: str, message: str) -> str:
-        _ENHET_FEL[self._device_id] = _time.monotonic()
-        nasta = self._router.current()
-        logger.warning(f"📌 {self._device_id}: pinned engine {provider} failed ({message[:80]}) — {nasta} for a while")
-        return nasta
-
-    def __getattr__(self, namn):
-        return getattr(self._router, namn)
