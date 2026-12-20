@@ -101,6 +101,7 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     service.svarar = lambda: phase_emitter.phase == "replying"
     service.on_motor_avbrott = _motor_avbrott
     service.vakt = _vakt
+    service.halsa_vid_start = True   # US-1124: the wake word is the greeting, greet back at once
     async def _lyssna_igen() -> None:
         if phase_emitter.phase == "thinking" and not getattr(service, "_reply_open", False):
             await phase_emitter._emit("listening")
