@@ -20,26 +20,27 @@ XAI = "xai"
 # side of every branch below (no raw Realtime events; it sleeps instead of
 # being repaired - providers/openai_live.py).
 OPENAI_LIVE = "openai_live"
-# gpt-live-1.1 (branch live-gpt-11, 2026-11-28): native full duplex, Live's own turn-taking, client delegation to
-# Comms/Core. Only when named (VOICE_PROVIDER / VOICE_PROVIDERS / DEVICE_PROVIDERS); nothing else changes.
-OPENAI_LIVE_11 = "openai_live_11"
-PROVIDERS = (OPENAI, GEMINI, XAI, OPENAI_LIVE, OPENAI_LIVE_11)
+# One model in the room (Henrik 2026-12-20): gpt-realtime hears, chooses `search`/`execute` against Core's agent API
+# (app/agent_api.py) and speaks. The same module as OPENAI (providers/openai_realtime.py), but exactly two tools, no bana 0,
+# no fast road and no second model. It replaced gpt-live-1.1 with its delegation to Comms' /fraga (rollback = git revert).
+OPENAI_REALTIME = "openai_realtime"
+PROVIDERS = (OPENAI, GEMINI, XAI, OPENAI_LIVE, OPENAI_REALTIME)
 
 # What each engine wants the microphone audio to be. The device produces
 # 16 kHz; OpenAI needs it raised, Gemini takes it as it is. Both answer with
 # 24 kHz, which is what the pipeline already plays.
-_INPUT_RATE = {OPENAI: 24000, GEMINI: 16000, XAI: 24000, OPENAI_LIVE: 24000, OPENAI_LIVE_11: 24000}
+_INPUT_RATE = {OPENAI: 24000, GEMINI: 16000, XAI: 24000, OPENAI_LIVE: 24000, OPENAI_REALTIME: 24000}
 
 # pipecat's OpenAI Realtime service has no reconnect logic; a dead socket
 # floods ErrorFrames forever. The Gemini service has _reconnect,
 # _handle_connection_error and session resumption, so it repairs itself and
 # ConnectionRecovery must keep its hands off.
-_SELF_HEALS = {OPENAI: False, GEMINI: True, XAI: False, OPENAI_LIVE: True, OPENAI_LIVE_11: True}
+_SELF_HEALS = {OPENAI: False, GEMINI: True, XAI: False, OPENAI_LIVE: True, OPENAI_REALTIME: False}
 
 # Raw client events are OpenAI Realtime's own protocol. Gemini Live has no
 # equivalent, so anything sent that way reaches one engine and vanishes on the
 # other -- which is how the speaker's name silently stopped reaching the model.
-_CLIENT_EVENTS = {OPENAI: True, GEMINI: False, XAI: True, OPENAI_LIVE: False, OPENAI_LIVE_11: False}
+_CLIENT_EVENTS = {OPENAI: True, GEMINI: False, XAI: True, OPENAI_LIVE: False, OPENAI_REALTIME: True}
 
 
 @dataclass
@@ -215,7 +216,7 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
     from app.early_ack import with_ack_hint
     tools = with_ack_hint(tools)
     from app.providers.sovlage import SovlageMixin, sovlage_pa
-    if _known(provider) == OPENAI:
+    if _known(provider) in (OPENAI, OPENAI_REALTIME):
         from app.providers import openai_realtime
         service = openai_realtime.build(options, tools)
     elif provider == XAI:
@@ -224,9 +225,6 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
     elif provider == OPENAI_LIVE:
         from app.providers import openai_live
         service = openai_live.build(options, tools)
-    elif provider == OPENAI_LIVE_11:
-        from app.providers import openai_live_11
-        service = openai_live_11.build(options, tools)
     else:
         from app.providers import gemini_live
         service = gemini_live.build(options, tools)
@@ -250,8 +248,8 @@ _ENHET_FEL: Dict[str, float] = {}
 def okanda_device_providers() -> List[str]:
     """Every "device=engine" in DEVICE_PROVIDERS whose engine this build does not know, each logged as a WARNING.
 
-    Called at startup. 2026-12-19: DEVICE_PROVIDERS still said kontoret=openai_live_11 after a deploy of a main
-    without that engine; the pin was skipped without a word and the office ran Gemini with another voice for days."""
+    Called at startup. 2026-12-19: DEVICE_PROVIDERS still named an engine that a deployed main no longer had (kontoret pinned)
+    and the pin was skipped without a word and the office ran Gemini with another voice for days."""
     okanda = []
     for del_ in (_os.environ.get("DEVICE_PROVIDERS") or "").split(","):
         namn, _, motor = del_.partition("=")

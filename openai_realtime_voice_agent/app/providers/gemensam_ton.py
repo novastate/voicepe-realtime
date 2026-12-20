@@ -1,12 +1,10 @@
 """Björn's tone in the speaker: ONE set of rules for every engine (Henrik 2026-12-03, "enligt arkitekturen ska de vara
 samma"; kitchen runs Gemini, the office gpt-live-1.1).
 
-The rules were written for gpt-live-1.1 (openai_live_11.LIVE11_HUVUD/LIVE11_POLICY, rounds 3-7, 2026-11-28/29) and
-are moved here unchanged, word for word, as the parts below. Each engine puts them BEFORE Core's text (bjorn_karna):
+The rules were written for gpt-live-1.1 (rounds 3-7, 2026-11-28/29; that engine was replaced by gpt-realtime with
+search/execute on 2026-12-20) and are kept here unchanged, word for word, as the parts below. Each engine puts them BEFORE Core's text (bjorn_karna):
 
-- gpt-live-1.1 builds LIVE11_HUVUD/LIVE11_POLICY from these parts plus its own engine sentences (backchannel/mm,
-  interruption, delegation, the tools it does NOT have). Its final prompt is byte for byte what it was before.
-- the other engines (Gemini, xAI, OpenAI realtime) take TON_GEMENSAM: the same parts, joined with tool-neutral glue,
+- every engine (Gemini, xAI, OpenAI realtime, the office's one model) takes TON_GEMENSAM: the same parts, joined with tool-neutral glue,
   so nothing here contradicts the tools they DO have (fraga_core, klockan_nu, hus_oversikt, ...).
 
 Nothing engine-specific belongs here: no tool names, no "you have no tools", no delegation, no listening sounds.

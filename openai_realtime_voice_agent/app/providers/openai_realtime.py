@@ -92,6 +92,9 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
         # fast path is configured. None = today's behaviour, nothing extra.
         self.on_user_turn_end = None
         self.on_user_turn_start = None  # plain callable, run before pipecat's handling
+        # One model (OPENAI_REALTIME): async callable run when a response ends with spoken text and no tool call
+        # in it (a finished answer). None = nothing extra.
+        self.on_svar_klart = None
         self._turn_end_task = None
 
     async def _ateranslut(self, forut: bool) -> None:  # SovlageMixin
@@ -176,6 +179,19 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
         except Exception as e:
             logger.debug(f"usage accounting failed: {e!r}")
         await super()._handle_evt_response_done(evt)
+        if self.on_svar_klart is not None and not self._svar_hade_verktyg(evt):
+            try:
+                await self.on_svar_klart()
+            except Exception as e:
+                logger.warning(f"⚠️ on_svar_klart failed: {e!r}")
+
+    @staticmethod
+    def _svar_hade_verktyg(evt) -> bool:
+        """True when the finished response was a tool call (the answer comes after the result, in the next response)."""
+        try:
+            return any(getattr(o, "type", None) == "function_call" for o in (evt.response.output or []))
+        except Exception:
+            return False
 
     # Said when a reply stays rate limited after one retry. Short on purpose:
     # it goes out as its own tiny out-of-band response, so it fits under the
