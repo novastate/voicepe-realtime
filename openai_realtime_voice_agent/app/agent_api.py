@@ -14,7 +14,6 @@ that is not a clear yes is never turned into one (fail closed, the same reading 
 
 OPS: one line per tool call, `📈 agent tool=... motor=... ms=...`: model, tool, outcome and time, never the words.
 """
-import asyncio
 import logging
 import os
 import time
@@ -52,18 +51,8 @@ VERKTYG: List[Dict[str, Any]] = [
 ]
 NAMN = tuple(t["name"] for t in VERKTYG)
 
-# The wait line (Henrik 2026-12-21): from code, never from the model. Same lines and same time as the app (raawr
-# Backend/Comms/src/rost-regler.ts MELLANRADER / MELLAN_MS). The rule that the model itself says nothing while it waits comes
-# from Comms' instructions (ROST_REGLER), not from here.
-MELLANRADER = ("Ett ögonblick.", "Det tar en liten stund.", "Strax.")
-MELLAN_MS = 1500.0
-
-
-def mellanrad_text(n: int) -> str:
-    """The system message for wait line `n`: no promise and nothing about the outcome."""
-    rad = MELLANRADER[abs(int(n)) % len(MELLANRADER)]
-    return (f'Systemmeddelande: verktyget har inte svarat än. Säg bara "{rad}" och inget annat. '
-            "Inget löfte, inget om utfallet.")
+# Spoken when Comms gave no instructions for the room (the session does not start): short, from the code.
+INSTRUKTIONER_FEL_RAD = "Jag kan inte nå huset just nu."
 
 
 def agent_url(rum: str = "") -> str:
@@ -143,13 +132,11 @@ def _falt(vag: str, args: Any) -> Optional[Dict[str, Any]]:
 
 def skapa_handler(vag: str, rum: str, tur_nr: Callable[[], Any] = lambda: 0,
                   kor_fn: Callable[..., Awaitable[Tuple[str, str]]] = kor,
-                  mellan: Optional[Callable[[str], Awaitable[bool]]] = None,
-                  klart: Optional[Callable[[str, str, float], None]] = None,
-                  mellan_ms: float = MELLAN_MS) -> Callable[[Any], Awaitable[None]]:
+                  klart: Optional[Callable[[str, str, float], None]] = None) -> Callable[[Any], Awaitable[None]]:
     """The pipecat handler of one tool. The turn id is the same for every call inside one heard turn.
 
-    `mellan(text)` sends a system message to the session: called once, only when `execute` has run longer than `mellan_ms`
-    (the wait line comes from this code, never from the model). `klart(vag, utfall, sekunder)` is told when the call ends."""
+    Nothing is said by this code while the tool runs: the model handles the wait (Henrik 2026-12-21).
+    `klart(vag, utfall, sekunder)` is told when the call ends."""
     senaste: Dict[str, Any] = {"nr": None, "id": ""}
 
     async def handler(params: Any) -> None:
@@ -158,24 +145,10 @@ def skapa_handler(vag: str, rum: str, tur_nr: Callable[[], Any] = lambda: 0,
         if senaste["nr"] != nr or not senaste["id"]:
             senaste["nr"], senaste["id"] = nr, _tur_id(rum, nr)
         falt = _falt(vag, params.arguments)
-        vantan = None
-        if mellan is not None and vag == "execute" and falt is not None:
-            async def _rad() -> None:
-                await asyncio.sleep(mellan_ms / 1000.0)
-                try:
-                    await mellan(mellanrad_text(nr if isinstance(nr, int) else 0))
-                except Exception as e:
-                    logger.warning(f"⚠️ agent wait line not sent: {type(e).__name__}")
-
-            vantan = asyncio.get_running_loop().create_task(_rad())
-        try:
-            if falt is None:
-                text, utfall = FEL, "fel"
-            else:
-                text, utfall = await kor_fn(vag, falt, senaste["id"], rum)
-        finally:
-            if vantan is not None:
-                vantan.cancel()
+        if falt is None:
+            text, utfall = FEL, "fel"
+        else:
+            text, utfall = await kor_fn(vag, falt, senaste["id"], rum)
         s = time.monotonic() - t0
         logger.info(f"📈 agent tool={vag} motor={motor()} utfall={utfall} tur={nr} ms={s * 1000:.0f}")
         if klart is not None:
@@ -186,11 +159,10 @@ def skapa_handler(vag: str, rum: str, tur_nr: Callable[[], Any] = lambda: 0,
 
 
 def registrera(service: Any, rum: str, tur_nr: Callable[[], Any] = lambda: 0) -> None:
-    """Register search and execute on the session: the only two tools it has. A service that can take a system message
-    mid-turn (`mellan`) gets the wait line; one that counts calls (`anrop_klart`) is told how each ended."""
+    """Register search and execute on the session: the only two tools it has. A service that counts calls
+    (`anrop_klart`) is told how each ended."""
     for namn in NAMN:
-        service.register_function(namn, skapa_handler(namn, rum, tur_nr, mellan=getattr(service, "mellan", None),
-                                                      klart=getattr(service, "anrop_klart", None)))
+        service.register_function(namn, skapa_handler(namn, rum, tur_nr, klart=getattr(service, "anrop_klart", None)))
     logger.info(f"✅ Registered agent tools {list(NAMN)} (one model: {motor()})")
 
 

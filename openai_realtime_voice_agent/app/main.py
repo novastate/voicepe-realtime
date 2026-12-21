@@ -1127,9 +1127,14 @@ class Application:
             provider = connection.provider
             rum = getattr(connection, "device_id", "") or ""
             agent_text = ""
+            instruktioner_saknas = False
             if ett_modell:
-                # No Comms text = no session (raises AgentInstruktionerSaknas; nothing else stands in).
-                agent_text = await agent_api.hamta_instruktioner(rum)
+                # No Comms text = no session and no stand-in text: the speaker says a short error on the wake and tries
+                # again on the next one (openai_live_11._hamta_comms_text).
+                try:
+                    agent_text = await agent_api.hamta_instruktioner(rum)
+                except agent_api.AgentInstruktionerSaknas:
+                    instruktioner_saknas = True
             options = self.provider_options(provider, rum, agent_text)
             if not options.api_key:
                 logger.error(f"❌ no API key configured for {provider}")
@@ -1185,6 +1190,9 @@ class Application:
                 # One id per heard turn: Core counts search + execute calls of the same turn together. Live 1.1 runs its own
                 # turns, so the engine counts them (its local detector's speech starts), not the bana 0 turn of the handler.
                 service.tur_nr = lambda: service.tur_raknare
+                service.instruktioner_saknas = instruktioner_saknas
+                service.bygg_instruktioner = lambda text: text + SPRAKLAS + self.idag.block()
+                service.sag_fel = lambda: self._guarded_say(agent_api.INSTRUKTIONER_FEL_RAD, rum)
                 agent_api.registrera(service, rum, lambda: service.tur_raknare)
             else:
                 # A question is no order (raawr US-098): the tool layer reads what bana 0 heard this turn before a switching

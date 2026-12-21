@@ -14,7 +14,7 @@ What differs from openai_live.py (gpt-live-1 with local turns and Responses dele
 - TOOLS (Henrik 2026-12-21, "samma som appens röst"): delegation.type = "responses" with exactly two tools, `search` and
   `execute`, run by this app against Comms' door for the room (app/agent_api.py -> Core's agent API). The persona and the
   rules for the tools come from Comms (GET <door>/instruktioner), the same text source as the app. No client delegation,
-  no regex fast road, no automatic acknowledgement: a wait line is sent by the code only when a tool takes > 1.5 s.
+  no regex fast road, and no filler phrase of ours: Live's own acknowledgement and silence are the model's.
 - CTX-01: a new session within LIVE11_MINNE_S of the last one is seeded with the recent dialogue
   through `session.input` (text-only history, documented for session.start).
 - OPS-02: monotonic telemetry lines (`📈 live11 ...`) with ids, durations and lengths, never words.
@@ -56,8 +56,8 @@ DEFAULT_MODEL = "gpt-live-1.1"
 
 # The engine's own policies (backchannel, interruption). Persona, tone and the rules for the tools come from Comms
 # (agent_api.hamta_instruktioner: GET <door>/instruktioner), the one source for the app's voice and the speaker's (Henrik
-# 2026-12-21: "Voice PE ska bete sig som appens röst"). Nothing here says what to do while a tool runs: the wait line is
-# sent by the code (agent_api.MELLAN_MS), and the rule that the model itself says nothing while it waits is Comms' ROST_REGLER.
+# 2026-12-21: "Voice PE ska bete sig som appens röst"). Nothing here says what to do while a tool runs: the model handles
+# the wait as it is built to.
 LIVE11_POLICY = """
 
 Backchannel policy: Använd sparsamma, naturliga lyssningsljud när det hjälper. Ta inte över samtalet medan
@@ -236,6 +236,9 @@ class OpenAILive11Service(OpenAILiveService):
         self._options = options
         self._spar = f"{_SPAR}[{getattr(options, 'rum', '') or '-'}]"   # one process serves every room: tag the lines
         self._turns = None                      # never local turns: Live hears everything
+        self.instruktioner_saknas = False       # Comms gave no text when the session was built: fetched again on the next wake
+        self.bygg_instruktioner = None          # set by main: Comms' text -> the whole instruction (language rule, today)
+        self.sag_fel = None                     # set by main: async, says the short error line on the speaker
         self.tur_raknare = 0                    # heard turns (local detector's speech starts): the tool calls' turn id
         self._anrop: List[Dict[str, Any]] = []   # this session's tool calls: {t0, t1, vag, utfall}
         self.historik: List[Dict[str, str]] = []   # CTX-01: [{"roll", "text", "status"}], newest last
@@ -269,9 +272,10 @@ class OpenAILive11Service(OpenAILiveService):
                             + (_rostbeskrivning() if egen_rost(rost) else ""),
             "audio": {"format": {"type": "audio/pcm", "rate": IN_RATE}, "output": {"voice": rost_falt(rost)}},
             # Henrik 2026-12-21: the same way into the house as the app's voice (raawr mobil-rost.ts): Live's delegated model
-            # has exactly search and execute, and this app runs them against Comms' door (agent_api). No client delegation,
-            # no automatic acknowledgement from Live ("Jag kollar"): the wait line comes from the code (agent_api.MELLAN_MS).
-            "delegation": {"type": "responses", "responses": {
+            # has exactly search and execute, and this app runs them against Comms' door (agent_api). No client delegation.
+            # Live's own acknowledgement is kept as it was (Henrik 2026-12-21: the model is built for natural conversation).
+            "delegation": {"type": "responses", "acknowledgement_delay_ms": int(_env_float("LIVE11_ACK_MS", 800.0)),
+                           "responses": {
                 "model": os.environ.get("OPENAI_LIVE_DELEGATION_MODEL", "").strip() or "gpt-5.5",
                 "instructions": "Använd husets verktyg när det behövs. Svara kort och på svenska.",
                 "tools": [dict(t) for t in agent_api.VERKTYG], "tool_choice": "auto",
@@ -324,8 +328,27 @@ class OpenAILive11Service(OpenAILiveService):
         items.reverse()
         return items
 
+    async def _hamta_comms_text(self) -> bool:
+        """Comms had no instructions when the session was built: ask again now (the wake). No text = the speaker says a
+        short error and the session does not start (nothing else stands in); the next wake tries again."""
+        try:
+            text = await agent_api.hamta_instruktioner(getattr(self._options, "rum", "") or "")
+        except agent_api.AgentInstruktionerSaknas:
+            logger.warning(f"{self._spar} Comms gav inga instruktioner: sessionen startar inte, högtalaren säger det")
+            if self.sag_fel is not None:
+                try:
+                    await self.sag_fel()
+                except Exception as e:
+                    logger.warning(f"⚠️ live11: the error line could not be said ({e!r})")
+            return False
+        self._options.instructions = self.bygg_instruktioner(text) if self.bygg_instruktioner is not None else text
+        self.instruktioner_saknas = False
+        return True
+
     async def _connect(self):
         if self.sover or self._ws is not None:
+            return
+        if self.instruktioner_saknas and not await self._hamta_comms_text():
             return
         self._config = self.session_config()   # rebuilt on every connect: the seed changes
         await super()._connect()
@@ -482,19 +505,6 @@ class OpenAILive11Service(OpenAILiveService):
         """agent_api tells here how each tool call ended (OPS-02: the turn line counts them, no words)."""
         nu = time.monotonic()
         self._anrop = self._anrop[-40:] + [{"t0": nu - sekunder, "t1": nu, "vag": vag, "utfall": utfall}]
-
-    async def mellan(self, meddelande: str) -> bool:
-        """A short system message in the middle of a running tool call: the wait line, sent by the code once a tool has
-        taken more than agent_api.MELLAN_MS (raawr rost-regler.ts does the same in the app). ANTAR: Live 1.1 takes a
-        `message` item with role system in response.item.create while the delegation turn is open; if it refuses, an
-        `error` event is logged (live11 error code=...) and the conversation goes on in silence."""
-        if self._ws is None or not self._started.is_set():
-            return False
-        await self._send({"type": "response.item.create", "item": {
-            "type": "message", "role": "system", "content": [{"type": "input_text", "text": meddelande}]}})
-        await self._send({"type": "response.create"})
-        logger.info(f"{self._spar} mellanrad skickad (verktyg tog mer än {agent_api.MELLAN_MS / 1000:g} s)")
-        return True
 
     def tur_text(self) -> str:
         return self._anv_tur

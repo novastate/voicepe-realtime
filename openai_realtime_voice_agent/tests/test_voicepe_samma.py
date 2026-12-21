@@ -3,7 +3,8 @@
 Kontoret kör gpt-live-1.1. Efter den här ändringen:
 - Live har exakt två verktyg, search och execute, mot Comms dörr (`/kanal/rost/<rum>/agent/*`), inte en Core-tur via /fraga.
 - Persona och verktygsregler kommer från Comms (`/agent/instruktioner`); utan dem startar ingen session.
-- Mellanrad kommer bara från koden, när execute tar mer än 1,5 s. Ingen fyllnadsfras från modellen eller från fasta klipp.
+- Ingen fyllnadsfras av oss: ingen mellanrad från koden, inga fasta klipp. Lives egen kvittens är kvar som förut.
+- Saknas Comms-instruktionerna säger högtalaren ett kort fel och sessionen startar inte; nästa väckning försöker igen.
 - Ingen regex-snabbväg, ingen klient-delegering, inga fasta early_ack-fraser.
 """
 import asyncio
@@ -58,7 +59,7 @@ def test_sessionen_har_responses_delegering_med_exakt_search_och_execute():
     d = cfg["delegation"]
     assert d["type"] == "responses"
     assert [t["name"] for t in d["responses"]["tools"]] == ["search", "execute"]
-    assert "acknowledgement_delay_ms" not in json.dumps(cfg)   # Live's own automatic "Jag kollar" is gone
+    assert d["acknowledgement_delay_ms"] == 800   # Live's own acknowledgement is kept as it was
     assert cfg["instructions"].startswith("PERSONA FRÅN COMMS")   # Comms' text first, the engine's policies after
     assert cfg["instructions"].index("Backchannel policy:") > cfg["instructions"].index("PERSONA FRÅN COMMS")
     assert "Delegation policy" not in cfg["instructions"] and "Björn" not in cfg["instructions"]
@@ -93,21 +94,46 @@ async def test_create_service_ger_live_bara_search_execute_och_comms_text(monkey
 
 
 @pytest.mark.asyncio
-async def test_sessionen_startar_inte_utan_instruktioner_fran_comms(monkeypatch):
+async def test_utan_instruktioner_sager_hogtalaren_ett_kort_fel_och_sessionen_startar_inte(monkeypatch):
+    """Comms gave no text when the speaker connected: no stand-in text, no hang. On the wake: one short spoken error, no
+    socket opened; once Comms answers again the next wake starts the session."""
     from app.device_registry import DeviceConnection
 
     app = _bare_app(OPENAI_LIVE_11)
     app.openai_api_key = "k"
     app.openai_live11_model, app.openai_live11_voice = "gpt-live-1.1", "marin"
+    svar = {"text": None}
 
-    async def saknas(rum=""):
-        raise agent_api.AgentInstruktionerSaknas("x")
-    monkeypatch.setattr(agent_api, "hamta_instruktioner", saknas)
-    c = DeviceConnection(device_id="kontoret", websocket=None)
+    async def instr(rum=""):
+        if svar["text"] is None:
+            raise agent_api.AgentInstruktionerSaknas("x")
+        return svar["text"]
+    monkeypatch.setattr(agent_api, "hamta_instruktioner", instr)
+    sagt = []
+
+    async def say(text, device_id=None, **k):
+        sagt.append((text, device_id))
+    app._guarded_say = say
+
+    class _Sock:
+        async def close(self, *a, **k):
+            pass
+
+    c = DeviceConnection(device_id="kontoret", websocket=_Sock())
     c.provider = OPENAI_LIVE_11
-    with pytest.raises(agent_api.AgentInstruktionerSaknas):
-        await app.create_service(c)
-    assert app.session_manager.get_current_service("kontoret") is None
+    c.phase_emitter = SimpleNamespace(phase="idle", note_follow_up_requested=lambda: None)
+    service = await app.create_service(c)          # no exception: the connection is built, the session is not started
+    assert service.instruktioner_saknas is True
+    service.sover = False
+    await service._connect()
+    assert sagt == [(agent_api.INSTRUKTIONER_FEL_RAD, "kontoret")] and service._ws is None
+    assert len(agent_api.INSTRUKTIONER_FEL_RAD) < 40
+    svar["text"] = "PERSONA FRÅN COMMS"
+    sagt.clear()
+    service._url = "ws://127.0.0.1:1"               # nothing listens: only the text fetch is under test here
+    await service._connect()
+    assert service.instruktioner_saknas is False and sagt == []
+    assert service._options.instructions.startswith("PERSONA FRÅN COMMS")
 
 
 # --- Live asks for a tool; the result goes back; the same road as in the app ------------------------------------------
@@ -233,62 +259,21 @@ async def test_trasiga_argument_skickas_aldrig():
         assert await _anropa(h, args) == agent_api.FEL
 
 
-# --- the wait line: from the code, only after 1.5 s, once, only for execute --------------------------------------------
+# --- no wait line of ours --------------------------------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_mellanrad_kommer_fran_koden_bara_nar_execute_drojer():
-    skickat = []
-
-    async def mellan(text):
-        skickat.append(text)
-        return True
+async def test_koden_sager_inget_medan_ett_verktyg_kor():
+    """Henrik 2026-12-21: the model handles the wait. A slow execute sends nothing but the result."""
+    sett = []
 
     async def langsam(vag, falt, tur_id, rum):
-        await asyncio.sleep(0.12)
+        await asyncio.sleep(0.1)
         return agent_api.SVAR_RAM + "klart", "ok"
 
-    async def snabb(vag, falt, tur_id, rum):
-        return agent_api.SVAR_RAM + "klart", "ok"
-
-    arg = {"name": "x", "arguments": {}}
-    h = agent_api.skapa_handler("execute", "kontoret", kor_fn=snabb, mellan=mellan, mellan_ms=50)
-    await _anropa(h, arg)
-    await asyncio.sleep(0.1)
-    assert skickat == []                                   # a fast tool: nothing is said
-    h = agent_api.skapa_handler("execute", "kontoret", kor_fn=langsam, mellan=mellan, mellan_ms=50)
-    await _anropa(h, arg)
-    await asyncio.sleep(0.1)
-    assert len(skickat) == 1                               # a slow one: one neutral line, once
-    rad = skickat[0]
-    assert any(f'"{r}"' in rad for r in agent_api.MELLANRADER)
-    assert "Inget löfte" in rad and "utfallet" in rad
-    skickat.clear()
-    h = agent_api.skapa_handler("search", "kontoret", kor_fn=langsam, mellan=mellan, mellan_ms=50)
-    await _anropa(h, {"query": "x"})
-    assert skickat == []                                   # search is no wait line (as in the app: execute only)
-
-
-def test_mellanraden_har_samma_tid_och_rader_som_appen():
-    """raawr Backend/Comms/src/rost-regler.ts: MELLAN_MS 1500, three neutral lines."""
-    assert agent_api.MELLAN_MS == 1500.0
-    assert agent_api.MELLANRADER == ("Ett ögonblick.", "Det tar en liten stund.", "Strax.")
-    for rad in agent_api.MELLANRADER:
-        assert not re.search(r"kollar|ordnar|klart|fixat|tänt|släckt", rad, re.I)
-
-
-@pytest.mark.asyncio
-async def test_motorn_skickar_mellanraden_som_systemmeddelande_och_ber_om_svar():
-    fake = FakeLive()
-    server, url = await _server(fake)
-    async with server:
-        s = _service(url)
-        assert await s.mellan("x") is False                # no session yet: nothing sent
-        await s.vakna()
-        assert await s.mellan(agent_api.mellanrad_text(0)) is True
-        assert await _vant(lambda: any(e["type"] == "response.create" for e in fake.seen))
-        post = [e for e in fake.seen if e["type"] == "response.item.create"][0]["item"]
-        assert post["role"] == "system" and 'Säg bara "Ett ögonblick."' in post["content"][0]["text"]
-        await s.sova("klar")
+    h = agent_api.skapa_handler("execute", "kontoret", kor_fn=langsam)
+    assert (await _anropa(h, {"name": "x", "arguments": {}})).endswith("klart")
+    assert not hasattr(agent_api, "MELLAN_MS") and not hasattr(agent_api, "MELLANRADER")
+    assert not hasattr(openai_live_11.OpenAILive11Service, "mellan") and sett == []
 
 
 # --- the persona and the rules come from Comms, and nothing stands in for them --------------------------------------------
@@ -326,8 +311,7 @@ async def test_saknade_instruktioner_ger_fel_och_ingen_ersattning(svar, caplog):
 def test_snabbvagen_delegeringen_och_de_fasta_fraserna_ar_borta():
     assert not (APP / "live_delegering.py").exists()
     for namn, text in {p.name: p.read_text() for p in APP.rglob("*.py")}.items():
-        for spar in ("live_delegering", "_snabbvag", "LIVE11_SNABBVAG", "_husreserv", "HUSFRAGA", "acknowledgement_delay_ms",
-                     "LIVE11_ACK_MS", "EARLY_ACK_PHRASES", "ACK_FALLBACK", "ACK_BY_TOOL", "SLOW_TOOL_HINT", "with_ack_hint",
+        for spar in ("live_delegering", "_snabbvag", "LIVE11_SNABBVAG", "_husreserv", "HUSFRAGA", "EARLY_ACK_PHRASES", "ACK_FALLBACK", "ACK_BY_TOOL", "SLOW_TOOL_HINT", "with_ack_hint",
                      "ack_phrase", "LIVE11_HUVUD"):
             assert spar not in text, f"{namn}: {spar}"
     assert not hasattr(openai_live_11.OpenAILive11Service, "_snabbvag")

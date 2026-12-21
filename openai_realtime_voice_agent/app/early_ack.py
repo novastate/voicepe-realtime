@@ -2,7 +2,7 @@
 (main._warm_early_acks, LOKALA_REPLIKER).
 
 The fixed "Jag kollar" phrases and their switch (EARLY_ACK) are gone (Henrik 2026-12-21: no filler phrases from the model
-and none from fixed clips). A wait line comes from the code and only when a tool takes more than 1.5 s (agent_api.MELLAN_MS).
+and none from fixed clips). The model handles a wait itself.
 """
 import os
 
