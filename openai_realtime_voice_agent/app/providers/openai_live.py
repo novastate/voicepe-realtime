@@ -431,7 +431,6 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
             self._pre, self._pre_s = ([] if _env_float(self.PREBUF_ENV, self.PREBUF_DEFAULT) > 0 else None), 0.0
             if self.tider is not None:
                 self.tider.mark("modell")  # the first real sound from the engine
-            self.cancel_silence_ack()
             await self._flush_user_text()
             await self.push_frame(TTSStartedFrame())
             await self.push_frame(LLMFullResponseStartFrame())
@@ -619,7 +618,6 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
         # can tell he stopped. 600 ms, tune with OPENAI_LIVE_TAIL_MS after a probe.
         tail = int(_env_float("OPENAI_LIVE_TAIL_MS", 600.0) * IN_RATE / 1000) * 2
         await self._append(b"\x00" * tail)
-        self.arm_silence_ack()
 
     def _decide_turn(self) -> None:
         if self._turn_end_task is None or self._turn_end_task.done():
@@ -659,7 +657,6 @@ class OpenAILiveService(SovlageMixin, LocalTurnsMixin, ToolRegistrationMixin, LL
         self._kandidat = None  # a half-collected barge-in belongs to the input that was just dropped
         self._activity_open = False
         self._preroll = bytearray()
-        self.cancel_silence_ack()
         if self._turns is not None:
             self._turns.reset()
 

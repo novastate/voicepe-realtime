@@ -930,7 +930,6 @@ class ResilientGeminiLiveService(SovlageMixin, LocalTurnsMixin, ToolRegistration
         self._reply_awaited_at = time.monotonic()
         logger.debug("🎙️ local VAD: silence → activityEnd")
         await self._send_activity(activity_end=ActivityEnd())
-        self.arm_silence_ack()
 
     tider = None  # the connection's TurnTider (app/turn_tider.py), set by the handler
 
@@ -1140,7 +1139,6 @@ class ResilientGeminiLiveService(SovlageMixin, LocalTurnsMixin, ToolRegistration
             self._turn_rescue = (list(held), time.monotonic())
         await self._send_activity(text=text)
         self._reply_awaited_at = time.monotonic()
-        self.arm_silence_ack()
         logger.info(f"🧾 {_held_label(turn_id, held)} sent as text")
 
     async def drop_turn(self, skal: Optional[str] = None) -> None:
@@ -1170,7 +1168,6 @@ class ResilientGeminiLiveService(SovlageMixin, LocalTurnsMixin, ToolRegistration
         # detector open it again, so what was said of it so far goes back in as the pre-roll.
         self._preroll = bytearray(b"".join(f.audio for f in forts)) if forts else bytearray()
         self._transkr_start, self._transkr_kollad, self._tur_text = "", False, ""  # a dropped turn must not mute the next one's check
-        self.cancel_silence_ack()
         if self._turns is not None:
             self._turns.reset()
 

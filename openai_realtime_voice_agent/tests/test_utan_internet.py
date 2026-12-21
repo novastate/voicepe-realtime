@@ -220,12 +220,6 @@ def test_main_kopplar_in_proben():
     assert "websocket_handler.engine_probe = probe_engine" in inspect.getsource(m.Application.initialize)
 
 
-def test_proben_hinner_fore_tystnadskvittot():
-    from app import websocket_handler
-    from app.providers.tool_registration import _silence_ack_ms
-    assert websocket_handler.OFFLINE_PROBE_S * 1000 < _silence_ack_ms()
-
-
 def test_traffens_kvitto_tystas_inte_av_att_turen_avslutas():
     """Live 2026-10-04 17:14: force_idle after the hit marked the turn over,
     claim_silence_ack said no, and "Klart." never played."""

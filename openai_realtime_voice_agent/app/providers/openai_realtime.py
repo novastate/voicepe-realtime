@@ -123,8 +123,6 @@ class SafeRealtimeLLMService(SovlageMixin, ToolRegistrationMixin, OpenAIRealtime
             from app import bana0
             bana0.fasta_tur(self)   # US-256: the ended turn's id, before the task is queued
             self._turn_end_task = asyncio.get_running_loop().create_task(self.on_user_turn_end())
-        else:
-            self.arm_silence_ack()
 
     async def send_client_event(self, event):  # type: ignore[override]
         """Serialize GPT transcription models with their required `languages` field.

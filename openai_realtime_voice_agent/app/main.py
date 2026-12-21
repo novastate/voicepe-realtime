@@ -29,7 +29,7 @@ from app.mcp_service import CommsDoorMCPService, HomeAssistantMCPService
 from app.phase_emitter import TurnLiveness
 from app.idag import Idag
 from app.providers.gemensam_ton import TON_GEMENSAM
-from app.early_ack import EARLY_ACK_PHRASES, ack_phrase, gemini_tts, paa as early_ack_paa, xai_tts
+from app.early_ack import gemini_tts, xai_tts
 
 # The answer is always Swedish. Kitchen 2026-10-09 20:56: music and room noise before the wake word was heard
 # as Italian ("Ronzio a terra"), and the answer began in Italian (also "Bonjour du" before). The instruction
@@ -828,7 +828,7 @@ class Application:
         probe = getattr(connection, "speaker_probe", None)
         return probe.name_for(probe.gate_speaker()) if probe else None
     
-    def provider_options(self, provider: str, rum: str = ""):
+    def provider_options(self, provider: str, rum: str = "", agent_text: str = ""):
         """The knobs for one engine, from the add-on options.
 
         Args:
@@ -838,24 +838,23 @@ class Application:
         Returns:
             A ProviderOptions. The TONE is the same for every engine: the shared
             rules (gemensam_ton.TON_GEMENSAM) come before Core's text. Not the rest:
-            gpt-live-1.1 gets the tone inside its own LIVE11_HUVUD/LIVE11_POLICY
-            (added by the engine) and Core's text + the language rule + today, but no
-            tool-bound additions (fraga_core, klockan_nu, memory, AVBROTT) -- it has
-            no tools and delegates. Gemini, xAI and OpenAI realtime get
+            gpt-live-1.1 gets Comms' instructions (`agent_text`: persona and the rules
+            for the tools, the same source as the app's voice), the language rule and
+            today, then its own LIVE11_POLICY (added by the engine). Gemini, xAI and OpenAI realtime get
             _instructions(rum): the shared tone, Core's text, the language rule,
             AVBROTT per room, memory/skills, the tool additions and today.
         """
         from app.providers import GEMINI, OPENAI_LIVE, OPENAI_LIVE_11, XAI, ProviderOptions
 
         if provider == OPENAI_LIVE_11:
-            # Björn's own text (Core's soul, bjorn_karna) + the language rule + today. Not the tool-bound additions
-            # (fraga_core, klockan_nu, memory tools, AVBROTT): Live has no tools here; it delegates to Core, and its
-            # conversation policies are added by the engine (openai_live_11.LIVE11_POLICY).
+            # Persona and the rules for the tools come from Comms (agent_api.hamta_instruktioner, the app's source), plus
+            # the language rule and today. Nothing tool-bound of ours; the engine adds its own policies
+            # (openai_live_11.LIVE11_POLICY).
             return ProviderOptions(
                 api_key=self.openai_api_key,
                 model=self.openai_live11_model,
                 voice=self.openai_live11_voice,
-                instructions=self.instructions + SPRAKLAS + self.idag.block(),
+                instructions=agent_text + SPRAKLAS + self.idag.block(),
                 max_output_tokens=self.max_output_tokens,
                 gemini_turn_silence_ms=self.gemini_turn_silence_ms,
             )
@@ -940,9 +939,8 @@ class Application:
 
     def _instructions(self, rum: str = "") -> str:
         """The system instruction: shared tone first, Idag block last (the time is rendered now)."""
-        # No EARLY_ACK_INSTRUCTION: Grok said "Jag kollar." before every answer,
-        # jokes included (owner 2026-10-02 23:07). The slow tools' descriptions
-        # carry it instead (early_ack.with_ack_hint, 0.25.6).
+        # No instruction to say "Jag kollar." while a tool runs: Grok said it before every answer, jokes included
+        # (owner 2026-10-02 23:07), and the fixed clips are gone too (2026-12-21).
         tillagg = EN_HJARNA_TILLAGG if en_hjarna_aktiv() else ""  # E-07/D-21; också i väg c (skills.lage)
         if tillagg and skills.lage() == "c":  # only then does the session carry hus_oversikt/hus_lage
             tillagg += HUS_TILLAGG
@@ -1019,8 +1017,10 @@ class Application:
             self._pipeline_lock = asyncio.Lock()
 
         async with self._pipeline_lock:
-            await self._uppdatera_karna()
-            if skills.lage():
+            ett_modell_nu = connection.provider == "openai_live_11"
+            if not ett_modell_nu:
+                await self._uppdatera_karna()
+            if skills.lage() and not ett_modell_nu:
                 if self.skills_katalog is None:
                     self.skills_katalog, self.skills_text = skills.Katalog(), {}
                 self.skills_text[client_id or ""] = await self.skills_katalog.text(client_id or "")
@@ -1047,58 +1047,65 @@ class Application:
             # default we do NOT expose it, so the model can't hang up the device
             # mid-conversation.
             all_tools = []
-            if self.enable_disconnect_tool:
+            from app.providers import OPENAI_LIVE_11
+            ett_modell = connection.provider == OPENAI_LIVE_11   # one model: exactly search and execute, nothing else of ours
+            mcp_tools_schema = None
+            if ett_modell:
+                from app import agent_api
+                all_tools = [dict(t) for t in agent_api.VERKTYG]
+            if self.enable_disconnect_tool and not ett_modell:
                 all_tools.append(get_disconnect_tool_definition())
 
-            # Web search tool (optional). Lets the model look things up online via
-            # a secondary OpenAI Responses web_search call in the handler.
-            if self.enable_web_search:
-                all_tools.append(get_web_search_tool_definition())
+            if not ett_modell:
+                # Web search tool (optional). Lets the model look things up online via
+                # a secondary OpenAI Responses web_search call in the handler.
+                if self.enable_web_search:
+                    all_tools.append(get_web_search_tool_definition())
 
-            # Keyword search across the house. The Hass* tools only match whole
-            # sentences against exact names, so without this the assistant can
-            # only read what it already knows the name of. See search_home_tool.
-            all_tools.append(get_search_home_tool_definition())
+                # Keyword search across the house. The Hass* tools only match whole
+                # sentences against exact names, so without this the assistant can
+                # only read what it already knows the name of. See search_home_tool.
+                all_tools.append(get_search_home_tool_definition())
 
-            # Playing something by name. HassMediaSearchAndPlay ranks every
-            # provider together and picks a Spotify track when the user asked
-            # for a radio station; this one searches per kind. See
-            # play_media_tool.
-            all_tools.append(get_play_media_tool_definition())
+                # Playing something by name. HassMediaSearchAndPlay ranks every
+                # provider together and picks a Spotify track when the user asked
+                # for a radio station; this one searches per kind. See
+                # play_media_tool.
+                all_tools.append(get_play_media_tool_definition())
 
-            # Voice enrollment tool (fork): guided voice-training capture.
-            all_tools.append(get_follow_up_tool_definition())
-            all_tools.append(get_enrollment_tool_definition())
-            all_tools.append(get_false_alarm_tool_definition())
-            all_tools.extend(get_timer_tool_definitions())
-            all_tools.append(get_klockan_tool_definition())
-            all_tools.extend(get_memory_tool_definitions())
-            # Direct OpenClaw escalation (fork): with OPENCLAW_URL set the tool
-            # is native (no HA-MCP 60s cap); the same-named MCP tool is skipped
-            # below so the model sees exactly one ask_openclaw.
-            if core_stream_tala_paa() and strom_url() and connection.provider == "gemini" and not rakt_till_core_paa():  # only Live can be fed text; with ROST_RAKT_TILL_CORE the model has no say in asking Core (US-1077)
-                all_tools.append(get_fraga_core_definition())
-            if openclaw_url():
-                all_tools.append(get_openclaw_tool_definition())
-                all_tools.append(get_recall_tool_definition())
+                # Voice enrollment tool (fork): guided voice-training capture.
+                all_tools.append(get_follow_up_tool_definition())
+                all_tools.append(get_enrollment_tool_definition())
+                all_tools.append(get_false_alarm_tool_definition())
+                all_tools.extend(get_timer_tool_definitions())
+                all_tools.append(get_klockan_tool_definition())
+                all_tools.extend(get_memory_tool_definitions())
+                # Direct OpenClaw escalation (fork): with OPENCLAW_URL set the tool
+                # is native (no HA-MCP 60s cap); the same-named MCP tool is skipped
+                # below so the model sees exactly one ask_openclaw.
+                if core_stream_tala_paa() and strom_url() and connection.provider == "gemini" and not rakt_till_core_paa():  # only Live can be fed text; with ROST_RAKT_TILL_CORE the model has no say in asking Core (US-1077)
+                    all_tools.append(get_fraga_core_definition())
+                if openclaw_url():
+                    all_tools.append(get_openclaw_tool_definition())
+                    all_tools.append(get_recall_tool_definition())
 
-            # Get MCP tool definitions if available
-            mcp_tools_schema = None
-            if self.mcp_client:
-                try:
-                    logger.info("🔧 Fetching MCP tool definitions...")
-                    mcp_tools_schema = await self._fetch_ha_tools_schema()
-                    ha_tools = self._ha_tool_definitions(mcp_tools_schema)
-                    all_tools.extend(ha_tools)
-                    self._markera_ha_verktyg(connection, mcp_tools_schema)
-                    if self.mcp_tool_allowlist:
-                        logger.info(f"✅ Fetched {len(mcp_tools_schema.standard_tools)} MCP tools, exposing {len(ha_tools)} per allow-list")
-                    else:
-                        logger.info(f"✅ Fetched {len(mcp_tools_schema.standard_tools)} MCP tools")
-                except Exception as e:
-                    mcp_tools_schema = None
-                    connection.ha_verktyg_saknas = True
-                    logger.warning(f"⚠️ Failed to fetch MCP tool definitions: {e}")
+                # Get MCP tool definitions if available
+                mcp_tools_schema = None
+                if self.mcp_client:
+                    try:
+                        logger.info("🔧 Fetching MCP tool definitions...")
+                        mcp_tools_schema = await self._fetch_ha_tools_schema()
+                        ha_tools = self._ha_tool_definitions(mcp_tools_schema)
+                        all_tools.extend(ha_tools)
+                        self._markera_ha_verktyg(connection, mcp_tools_schema)
+                        if self.mcp_tool_allowlist:
+                            logger.info(f"✅ Fetched {len(mcp_tools_schema.standard_tools)} MCP tools, exposing {len(ha_tools)} per allow-list")
+                        else:
+                            logger.info(f"✅ Fetched {len(mcp_tools_schema.standard_tools)} MCP tools")
+                    except Exception as e:
+                        mcp_tools_schema = None
+                        connection.ha_verktyg_saknas = True
+                        logger.warning(f"⚠️ Failed to fetch MCP tool definitions: {e}")
             
             if connection.provider == "gemini" and en_hjarna_aktiv():
                 # After every block above (openclaw, MCP): the filter must see the final list.
@@ -1119,10 +1126,19 @@ class Application:
             # across two different engines.
             provider = connection.provider
             rum = getattr(connection, "device_id", "") or ""
-            options = self.provider_options(provider, rum)
+            agent_text = ""
+            instruktioner_saknas = False
+            if ett_modell:
+                # No Comms text = no session and no stand-in text: the speaker says a short error on the wake and tries
+                # again on the next one (openai_live_11._hamta_comms_text).
+                try:
+                    agent_text = await agent_api.hamta_instruktioner(rum)
+                except agent_api.AgentInstruktionerSaknas:
+                    instruktioner_saknas = True
+            options = self.provider_options(provider, rum, agent_text)
             if not options.api_key:
                 logger.error(f"❌ no API key configured for {provider}")
-            if skills.lage():  # US-098: the house only through comms' two meta tools, plus the speaker's own
+            if skills.lage() and not ett_modell:  # US-098: the house only through comms' two meta tools, plus the speaker's own
                 all_tools = [t for t in all_tools if skills.behall(t.get("name", ""))]
             logger.info(
                 f"🔧 Creating {provider} session with {len(all_tools)} tools: "
@@ -1134,8 +1150,8 @@ class Application:
                     await asyncio.wait_for(self.idag.refresh(), 3.0)
                 except Exception as e:
                     logger.warning(f"⚠️ Idag: no weather/calendar for this session ({e!r})")
-                options = self.provider_options(provider, rum)
-            if connection.ha_verktyg_saknas and provider != "openai_live_11":   # 1.1 has no HA tools of its own
+                options = self.provider_options(provider, rum, agent_text)
+            if connection.ha_verktyg_saknas and not ett_modell:   # one model: no HA tools of its own
                 options.instructions += HA_VERKTYG_SAKNAS
             options.rum = rum
             service = build_service(provider, options, all_tools)
@@ -1148,7 +1164,6 @@ class Application:
             service.male_only_tools = set()
             connection.turn_liveness = TurnLiveness()
             service.turn_liveness = connection.turn_liveness
-            service.early_ack = lambda started, recent=None, tool=None, c=connection: self._early_ack(c, started, recent, tool)
             if self.speaker_male_name or self.speaker_female_name:
                 connection.speaker_probe = SpeakerProbe(
                     self.speaker_male_name, self.speaker_female_name
@@ -1158,82 +1173,91 @@ class Application:
             logger.info(f"✅ {provider} service created: {type(service).__name__}")
             
             # Register disconnect tool handler (only when the tool is exposed)
-            if self.enable_disconnect_tool:
+            if self.enable_disconnect_tool and not ett_modell:
                 disconnect_tool_handler = create_disconnect_tool_handler(connection.transport)
                 service.register_function("disconnect_client", disconnect_tool_handler)
                 logger.info("✅ Registered disconnect tool handler")
 
             # Register web search tool handler (only when the tool is exposed)
-            if self.enable_web_search:
+            if self.enable_web_search and not ett_modell:
                 service.register_function(
                     "web_search",
                     create_web_search_tool_handler(self.openai_api_key, self.web_search_model),
                 )
                 logger.info(f"✅ Registered web_search tool handler (model={self.web_search_model})")
 
-            # A question is no order (raawr US-098): the tool layer reads what bana 0 heard this turn before a switching
-            # tool runs. ponytail: the latest turn's text; a tool call faster than bana 0's STT reads the turn before.
-            service.tur_nr = lambda: connection.tur_nr   # US-256: a tool call is stamped with its turn when it arrives
-            service.fragevakt = lambda: connection.bana0_heard or (getattr(service, "tur_text", lambda: "")() or "")
-            # US-253: the guard waits for bana 0's whole sentence, never for the engine's growing transcript; in a room where
-            # the engine runs the turns (GEMINI_EGEN_TUR) bana 0 writes nothing, so there is nothing to wait for.
-            from app.eko_vakt import egen_tur as _eko_egen_tur
-            service.fragevakt_bana0 = None if (_eko_egen_tur(connection.device_id) or not self.bana0_stt) else (lambda tur=None: connection.bana0_heard if tur is None or tur == connection.tur_nr else connection.bana0_per_tur.get(tur, ""))   # no bana 0 STT = no text to wait for (A)
-            service.register_function("search_home", create_search_home_tool_handler())
-            logger.info("✅ Registered search_home tool handler")
+            if ett_modell:
+                # One id per heard turn: Core counts search + execute calls of the same turn together. Live 1.1 runs its own
+                # turns, so the engine counts them (its local detector's speech starts), not the bana 0 turn of the handler.
+                service.tur_nr = lambda: service.tur_raknare
+                service.instruktioner_saknas = instruktioner_saknas
+                service.bygg_instruktioner = lambda text: text + SPRAKLAS + self.idag.block()
+                service.sag_fel = lambda: self._guarded_say(agent_api.INSTRUKTIONER_FEL_RAD, rum)
+                agent_api.registrera(service, rum, lambda: service.tur_raknare)
+            else:
+                # A question is no order (raawr US-098): the tool layer reads what bana 0 heard this turn before a switching
+                # tool runs. ponytail: the latest turn's text; a tool call faster than bana 0's STT reads the turn before.
+                service.tur_nr = lambda: connection.tur_nr   # US-256: a tool call is stamped with its turn when it arrives
+                service.fragevakt = lambda: connection.bana0_heard or (getattr(service, "tur_text", lambda: "")() or "")
+                # US-253: the guard waits for bana 0's whole sentence, never for the engine's growing transcript; in a room where
+                # the engine runs the turns (GEMINI_EGEN_TUR) bana 0 writes nothing, so there is nothing to wait for.
+                from app.eko_vakt import egen_tur as _eko_egen_tur
+                service.fragevakt_bana0 = None if (_eko_egen_tur(connection.device_id) or not self.bana0_stt) else (lambda tur=None: connection.bana0_heard if tur is None or tur == connection.tur_nr else connection.bana0_per_tur.get(tur, ""))   # no bana 0 STT = no text to wait for (A)
+                service.register_function("search_home", create_search_home_tool_handler())
+                logger.info("✅ Registered search_home tool handler")
 
-            service.register_function("play_media", create_play_media_tool_handler(
-                connection.device_id,
-                tur_text=getattr(service, "tur_text", None),
-                hort=lambda: connection.bana0_heard,
-                tur_nr=lambda: getattr(service, "turer_klara", 0),
-            ))
-            logger.info("✅ Registered play_media tool handler")
+                service.register_function("play_media", create_play_media_tool_handler(
+                    connection.device_id,
+                    tur_text=getattr(service, "tur_text", None),
+                    hort=lambda: connection.bana0_heard,
+                    tur_nr=lambda: getattr(service, "turer_klara", 0),
+                ))
+                logger.info("✅ Registered play_media tool handler")
             
-            # Register voice enrollment tool handler (fork). The speaker-name
-            # getter lets the tool default to the voice-identified person.
-            def _current_speaker_name():
-                return self._speaker_name(connection)
+                # Register voice enrollment tool handler (fork). The speaker-name
+                # getter lets the tool default to the voice-identified person.
+                def _current_speaker_name():
+                    return self._speaker_name(connection)
 
-            service.register_function(
-                "voice_enrollment", create_enrollment_tool_handler(
-                    self.enrollment_conductor, connection.device_id, _current_speaker_name
-                ),
-            )
-            logger.info("✅ Registered voice_enrollment tool handler")
-            service.register_function(
-                "mark_false_wake", create_false_alarm_tool_handler()
-            )
+                service.register_function(
+                    "voice_enrollment", create_enrollment_tool_handler(
+                        self.enrollment_conductor, connection.device_id, _current_speaker_name
+                    ),
+                )
+                logger.info("✅ Registered voice_enrollment tool handler")
+                service.register_function(
+                    "mark_false_wake", create_false_alarm_tool_handler()
+                )
 
-            def _note_follow_up():
-                emitter = connection.phase_emitter
-                if emitter is not None:
-                    emitter.note_follow_up_requested()
+                def _note_follow_up():
+                    emitter = connection.phase_emitter
+                    if emitter is not None:
+                        emitter.note_follow_up_requested()
 
-            service.register_function(
-                "request_follow_up", create_follow_up_tool_handler(_note_follow_up)
-            )
-            register_timer_tools(service, self.timer_registry, connection.device_id)
-            register_klockan_tool(service)
-            register_memory_tools(service, _current_speaker_name)
-            if core_stream_tala_paa() and strom_url() and hasattr(service, "mata_text"):
-                matare = LiveMatare(service)
-                connection.avbryt_core = register_fraga_core(service, matare.mata, ha_api.headers,
-                                                             ny_svar=matare.ny_svar, slut=matare.slut)
-                connection.starta_core = getattr(connection.avbryt_core, "starta", None) if rakt_till_core_paa() else None
-                logger.info("✅ Registered fraga_core (Core answers read by Live as they are written)")
-            if openclaw_url():
-                register_openclaw_tool(service, connection.device_id)
-                logger.info("✅ Registered DIRECT ask_openclaw tool (bypassing HA MCP 60s cap)")
-            logger.info("✅ Registered timer + memory tools")
+                service.register_function(
+                    "request_follow_up", create_follow_up_tool_handler(_note_follow_up)
+                )
+                register_timer_tools(service, self.timer_registry, connection.device_id)
+                register_klockan_tool(service)
+                register_memory_tools(service, _current_speaker_name)
+                if core_stream_tala_paa() and strom_url() and hasattr(service, "mata_text"):
+                    matare = LiveMatare(service)
+                    connection.avbryt_core = register_fraga_core(service, matare.mata, ha_api.headers,
+                                                                 ny_svar=matare.ny_svar, slut=matare.slut)
+                    connection.starta_core = getattr(connection.avbryt_core, "starta", None) if rakt_till_core_paa() else None
+                    logger.info("✅ Registered fraga_core (Core answers read by Live as they are written)")
+                if openclaw_url():
+                    register_openclaw_tool(service, connection.device_id)
+                    logger.info("✅ Registered DIRECT ask_openclaw tool (bypassing HA MCP 60s cap)")
+                logger.info("✅ Registered timer + memory tools")
 
-            # Register MCP tool handlers if available
-            if self.mcp_client and mcp_tools_schema:
-                await self._register_ha_handlers(service, mcp_tools_schema, connection.device_id)
-            # A failed fetch is tried again on the next wake
-            # (hamta_verktyg_vid_vakning). A list HA returned is kept, even
-            # when it is shorter. The speaker stays connected: closing it
-            # woke the cloud on the new socket (granskning 2026-10-04, fynd 8).
+                # Register MCP tool handlers if available
+                if self.mcp_client and mcp_tools_schema:
+                    await self._register_ha_handlers(service, mcp_tools_schema, connection.device_id)
+                # A failed fetch is tried again on the next wake
+                # (hamta_verktyg_vid_vakning). A list HA returned is kept, even
+                # when it is shorter. The speaker stays connected: closing it
+                # woke the cloud on the new socket (granskning 2026-10-04, fynd 8).
             
             # Register service with session manager
             if client_id:
@@ -1493,28 +1517,6 @@ class Application:
                 connection.says_playing -= 1
                 connection.last_busy = time.monotonic()
 
-    async def _early_ack(self, connection, tool_started_at, recent=None, tool=None) -> None:
-        """Say what is going on while a slow tool or a silent model runs (tool_registration.py).
-
-        The phrase names the tool's job (early_ack.ack_phrase, 0.25.6); the
-        silence trigger has no tool and says the fallback.
-
-        Out of band, through the guarded TTS lane: it never enters the
-        model's history and the mic stays shut while it plays. The clip is
-        fetched first (cached on disk after the first time) and the model is
-        checked once more, so an answer that started meanwhile is not talked
-        over.
-        """
-        text = ack_phrase(tool)
-        pcm = await self._ack_clip(getattr(connection, "provider", ""), text)
-        liveness = connection.turn_liveness
-        if liveness is not None and (liveness.model_spoke_since(tool_started_at, recent)
-                                     or liveness.spoke_this_turn()):
-            logger.info("⏱ early ack dropped: the model is already talking")
-            return
-        logger.info(f"⏱ early ack: {text}")
-        await self._guarded_say(text, connection.device_id, pace=False, pcm=pcm)
-
     async def _ack_clip(self, provider, text, fallback: bool = True) -> bytes:
         """The ack in the voice of the engine that answers (0.23.3).
 
@@ -1559,7 +1561,7 @@ class Application:
         engines = [p for p, key in ((GEMINI, self.gemini_api_key), (XAI, self.xai_api_key)) if key]
         for provider in engines:
             # Bana 0's lines too: offline only the cached clip can speak (US-018).
-            for text in (EARLY_ACK_PHRASES if early_ack_paa() else ()) + LOKALA_REPLIKER:
+            for text in LOKALA_REPLIKER:
                 try:
                     await self._ack_clip(provider, text)
                 except Exception as e:
@@ -1658,10 +1660,9 @@ class Application:
 
     async def _ladda_ha_verktyg(self, service, schema, device_id: str = "") -> None:
         """Add HA's tools to the service object. The next connect sends them."""
-        from app.early_ack import with_ack_hint
         from app.providers.gemini_live import to_gemini_tools
 
-        ha_tools = with_ack_hint(self._ha_tool_definitions(schema))
+        ha_tools = self._ha_tool_definitions(schema)
         props = getattr(service, "_session_properties", None)
         if props is not None and isinstance(getattr(props, "instructions", None), str):
             # The warning was put there when the build could not reach HA; the tools are here now.

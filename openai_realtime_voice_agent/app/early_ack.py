@@ -1,81 +1,10 @@
-"""What the agent says when a tool is slow (see providers/tool_registration.py).
+"""Text-to-speech clips in the engine's own voice (24 kHz PCM16, cached on disk): used for the fixed local lines
+(main._warm_early_acks, LOKALA_REPLIKER).
 
-Two layers (0.25.6). The owner, 2026-10-02 23:12: a fixed "vänta, jag kollar"
-sounds mechanical; the agent should say what it is about to do. So:
-
-1. The model says it, in its own words: the SLOW tools' descriptions carry
-   SLOW_TOOL_HINT (with_ack_hint, applied once in providers.build_service).
-   Tool layer, not the system prompt: 0.23.1's prompt line made Grok say
-   "Jag kollar." before every answer, jokes included.
-2. Safety net: if the tool is still running after EARLY_ACK_MS and the model
-   has said nothing this turn, a pre-rendered clip that names the tool's
-   job (ack_phrase). The silence trigger, with no tool, says ACK_FALLBACK.
-
-Short, and never a question: a question mark would open the follow-up mic.
+The fixed "Jag kollar" phrases and their switch (EARLY_ACK) are gone (Henrik 2026-12-21: no filler phrases from the model
+and none from fixed clips). The model handles a wait itself.
 """
 import os
-
-def paa() -> bool:
-    """The "Ett ögonblick" fillers: off since 0.27.12 (the owner 2026-10-07: it sounds
-    odd before the answer). EARLY_ACK=1 turns them back on: the hint to the model
-    in the slow tools' descriptions, the timer clips, and the clips' warm-up."""
-    return os.environ.get("EARLY_ACK", "0").strip() == "1"
-
-
-SLOW_TOOL_HINT = (
-    " Säg först en kort mening om vad du ska göra, med egna ord "
-    "(t.ex. 'Jag söker på nätet efter det' / 'Jag kollar i kalendern'), "
-    "och gör sedan anropet."
-)
-# Base names (comms hands tools out as `<domain>__<name>`). kalender* are HA
-# scripts (kalender_sok, kalenderaktivitet). Fast tools (lights,
-# GetLiveContext, GetDateTime) get no hint: a sentence before a 0.2 s call is
-# the 0.23.1 problem again.
-SLOW_TOOLS = frozenset({"web_search", "search_home", "play_media", "delegera_till_raawr", "ask_openclaw"})
-SLOW_TOOL_PREFIXES = ("kalender",)
-
-# First match on the base name wins.
-ACK_BY_TOOL = (
-    (("vader", "weather"), "Jag kollar vädret."),
-    (("web_search",), "Jag söker på nätet."),
-    (("kalender", "calendar"), "Jag tittar i kalendern."),
-    (("play_media", "search_home"), "Jag letar fram det."),
-    (("delegera_till_raawr",), "Jag ber Raawr ta det."),
-)
-ACK_FALLBACK = "Ett ögonblick."
-# Every clip, rendered at startup (main._warm_early_acks).
-EARLY_ACK_PHRASES = tuple(p for _, p in ACK_BY_TOOL) + (ACK_FALLBACK,)
-
-
-def _base(name) -> str:
-    return (name or "").rsplit("__", 1)[-1].lower()
-
-
-def is_slow_tool(name) -> bool:
-    base = _base(name)
-    return base in SLOW_TOOLS or base.startswith(SLOW_TOOL_PREFIXES)
-
-
-def with_ack_hint(tools):
-    """`tools` with SLOW_TOOL_HINT on each slow tool's description (copies, not in place).
-    Unchanged while the fillers are off (EARLY_ACK)."""
-    if not paa():
-        return list(tools)
-    return [
-        {**t, "description": (t.get("description") or "").rstrip() + SLOW_TOOL_HINT}
-        if is_slow_tool(t.get("name")) and SLOW_TOOL_HINT not in (t.get("description") or "")
-        else t
-        for t in tools
-    ]
-
-
-def ack_phrase(tool=None) -> str:
-    """The clip for `tool`; None (the silence trigger) or an unknown tool -> ACK_FALLBACK."""
-    base = _base(tool)
-    for keys, phrase in ACK_BY_TOOL:
-        if any(k in base for k in keys):
-            return phrase
-    return ACK_FALLBACK
 
 
 # The acknowledgement has to come in the answer's voice. 0.23.1 rendered it

@@ -209,7 +209,6 @@ class XaiRealtimeLLMService(LocalTurnsMixin, SafeRealtimeLLMService):
             logger.info("🧽 open xAI turn dropped with the input buffer")
         self._turn_open = False
         self._preroll = bytearray()
-        self.cancel_silence_ack()
         self._turns.reset()
 
     async def end_audio_stream(self, keep_speech: bool = False) -> str:
