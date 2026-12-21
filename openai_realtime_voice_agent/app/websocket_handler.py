@@ -76,9 +76,8 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
     - The room is not sent when nobody woke him and no reply is recent (silence is sent instead: the stream stays
       continuous, OPS-01).
     - The device's phase while he replies, and the interruption mark the echo guard reads.
-    - The echo guard on the tools (search / execute): a request that sounds like his own last reply, or unclear speech
-      right after an interruption, is not run (eko_vakt.veto_verktyg, the same rule the tools have elsewhere). It reads the
-      turn's words from Live's own transcript, which can come after the tool call, so it waits for them a moment.
+    - The echo guard on delegations (TASK-03): a request that sounds like his own last reply, or unclear speech right
+      after an interruption, is not handed to Core (eko_vakt.veto_verktyg, the same rule the tools have elsewhere).
     """
     def _vaken() -> bool:
         sedan_idle = time.monotonic() - phase_emitter.idle_since if getattr(phase_emitter, "idle_since", 0.0) else -1.0
@@ -90,32 +89,25 @@ def koppla_live11(service, connection, phase_emitter, serializer) -> None:
         connection.barge_in_t = time.monotonic()
         connection.barge_tur = True
 
-    def _dom():
+    def _vakt(text: str):
         t = getattr(connection, "barge_in_t", None)
         # What he is saying now counts too, not only his finished replies (Grok 2026-11-28).
         hans = getattr(service, "_bjorn", "") or next(
             (h["text"] for h in reversed(getattr(service, "historik", [])) if h.get("roll") == "assistant"), "")
         return eko_vakt.veto_verktyg(phase_emitter.phase, getattr(phase_emitter, "idle_since", 0.0),
-                                     (time.monotonic() - t) if t else None, service.tur_text() or "", hans)
-
-    async def _verktygsvakt():
-        skal = _dom()
-        slut = time.monotonic() + TUR_TEXT_VANTA_S
-        while skal and not (service.tur_text() or "").strip() and time.monotonic() < slut:
-            await asyncio.sleep(0.05)
-            skal = _dom()
-        return skal
+                                     (time.monotonic() - t) if t else None, text, hans)
 
     service.slapp_ljud = _vaken
     service.svarar = lambda: phase_emitter.phase == "replying"
     service.on_motor_avbrott = _motor_avbrott
-    service.verktygsvakt = _verktygsvakt
+    service.vakt = _vakt
     service.halsa_vid_start = True   # US-1124: the wake word is the greeting, greet back at once
     async def _lyssna_igen() -> None:
         if phase_emitter.phase == "thinking" and not getattr(service, "_reply_open", False):
             await phase_emitter._emit("listening")
 
     service.on_inget_svar = _lyssna_igen
+    service.early_ack = None   # round 4: Live says its own acknowledgement, never a cached clip in another engine's voice
 
     # Round 3 (Henrik 2026-11-28: "jag pratar in på svaret och inget händer"): Gemini asks for the follow-up window with
     # its request_follow_up tool; 1.1 has no tools, so the device got no window after any answer (0 'request_follow_up

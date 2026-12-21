@@ -1,11 +1,13 @@
-"""Björn's tone in the speaker for the engines that still use it: ONE set of rules (Henrik 2026-12-03, "enligt arkitekturen ska
-de vara samma"; kitchen runs Gemini).
+"""Björn's tone in the speaker: ONE set of rules for every engine (Henrik 2026-12-03, "enligt arkitekturen ska de vara
+samma"; kitchen runs Gemini, the office gpt-live-1.1).
 
-The rules were written for gpt-live-1.1 (rounds 3-7, 2026-11-28/29). Since 2026-12-21 the office's gpt-live-1.1 takes its
-persona and the rules for the tools from Comms instead (agent_api.hamta_instruktioner), the same text source as the app's
-voice, and no longer uses these parts. The other engines (Gemini, xAI, OpenAI realtime) take TON_GEMENSAM: the parts joined
-with tool-neutral glue, placed BEFORE Core's text (bjorn_karna), so nothing here contradicts the tools they DO have
-(fraga_core, klockan_nu, hus_oversikt, ...).
+The rules were written for gpt-live-1.1 (openai_live_11.LIVE11_HUVUD/LIVE11_POLICY, rounds 3-7, 2026-11-28/29) and
+are moved here unchanged, word for word, as the parts below. Each engine puts them BEFORE Core's text (bjorn_karna):
+
+- gpt-live-1.1 builds LIVE11_HUVUD/LIVE11_POLICY from these parts plus its own engine sentences (backchannel/mm,
+  interruption, delegation, the tools it does NOT have). Its final prompt is byte for byte what it was before.
+- the other engines (Gemini, xAI, OpenAI realtime) take TON_GEMENSAM: the same parts, joined with tool-neutral glue,
+  so nothing here contradicts the tools they DO have (fraga_core, klockan_nu, hus_oversikt, ...).
 
 Nothing engine-specific belongs here: no tool names, no "you have no tools", no delegation, no listening sounds.
 """
