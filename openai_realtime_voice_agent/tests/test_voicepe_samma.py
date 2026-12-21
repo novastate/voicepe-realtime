@@ -90,7 +90,8 @@ async def test_create_service_ger_live_bara_search_execute_och_comms_text(monkey
     assert sorted(n for n in service._functions if n) == ["execute", "search"]
     assert [t["name"] for t in service.session_config()["delegation"]["responses"]["tools"]] == ["search", "execute"]
     assert service.session_config()["instructions"].startswith("PERSONA FRÅN COMMS")
-    assert service.early_ack is None if hasattr(service, "early_ack") else True
+    assert getattr(service, "early_ack", None) is None   # no cached filler clip in another voice
+    assert not hasattr(service, "arm_silence_ack") and not hasattr(service, "_silence_ack_task")
 
 
 @pytest.mark.asyncio
@@ -322,3 +323,54 @@ def test_agent_vagen_har_ingen_regex_pa_det_som_sades_och_ingen_andra_modell():
     for forbidden in ("/fraga", "bana0", "klockan", "fnmatch", "anthropic", "chat/completions", "transcript", "tur_text"):
         assert forbidden not in text, forbidden
     assert "re.compile" not in text and "re.search" not in text
+
+
+# --- the chain: no Comms text must neither move the speaker to Gemini nor stop the next wake from asking again ---------------
+
+@pytest.mark.asyncio
+async def test_utan_instruktioner_flyttas_kontoret_inte_till_gemini_och_varje_vakning_hamtar_igen(monkeypatch):
+    """Grok r2 on #166: the error line was said, but the failed wake counted as a refusal (vagran="anslutning") and the
+    router moved the office to Gemini for ten minutes, so the next wake never asked Comms again."""
+    from app.provider_router import ProviderRouter
+    from app.providers import EnhetsRouter
+    from app.providers.openai_live import _Las
+    from app.websocket_handler import ConnectionRecovery
+
+    _Las.agare = None
+    hamtningar, sagt, flyttar = [], [], []
+    svar = {"text": None}
+
+    async def instr(rum=""):
+        hamtningar.append(rum)
+        if svar["text"] is None:
+            raise agent_api.AgentInstruktionerSaknas("x")
+        return svar["text"]
+    monkeypatch.setattr(agent_api, "hamta_instruktioner", instr)
+
+    async def say():
+        sagt.append(agent_api.INSTRUKTIONER_FEL_RAD)
+
+    s = _service("ws://127.0.0.1:1")
+    s._options.rum = "kontoret"
+    s.instruktioner_saknas = True
+    s.sag_fel = say
+    s.bygg_instruktioner = lambda text: text
+
+    async def flytt():
+        flyttar.append(1)
+
+    router = EnhetsRouter(ProviderRouter(OPENAI_LIVE_11, "gemini"), "kontoret")
+    rec = ConnectionRecovery(s, provider=OPENAI_LIVE_11, router=router, on_failover=flytt)
+
+    for n in (1, 2):
+        await rec.vakna()
+        await asyncio.sleep(0)
+        assert flyttar == [], f"wake {n}: the office was moved to another engine"
+        assert len(hamtningar) == n and len(sagt) == n   # asked again on every wake, said the error every time
+        assert s.sover is True and s.vagran is None and _Las.agare is None
+
+    svar["text"] = "PERSONA FRÅN COMMS"
+    await rec.vakna()
+    assert len(hamtningar) == 3 and s.instruktioner_saknas is False and flyttar == []
+    assert s._options.instructions == "PERSONA FRÅN COMMS"
+    _Las.agare = None

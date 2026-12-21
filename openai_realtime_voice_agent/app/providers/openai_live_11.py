@@ -345,6 +345,16 @@ class OpenAILive11Service(OpenAILiveService):
         self.instruktioner_saknas = False
         return True
 
+    async def _ar_uppkopplad(self, timeout: float = 3.0) -> bool:
+        """No Comms text is no refusal of the engine: `vagran` stays empty, so the handler does not report it to the router
+        and the speaker is not moved to another engine (no stand-in without Henrik's yes). The error line has been said;
+        the lock is let go and the next wake fetches the text again."""
+        if self._ws is None and self.instruktioner_saknas:
+            from app.providers.openai_live import _Las
+            _Las.slapp(self)
+            return False
+        return await super()._ar_uppkopplad(timeout)
+
     async def _connect(self):
         if self.sover or self._ws is not None:
             return
