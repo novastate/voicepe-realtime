@@ -186,7 +186,8 @@ class TurnLiveness:
     def spoke_this_turn(self) -> bool:
         """The model's audio started since this turn opened (wake, utterance or idle).
 
-        Bana 0's own lines and the silence slot read it: no local line over the model's voice.
+        The model may say what it is about to do before a slow tool (0.25.6,
+        early_ack.SLOW_TOOL_HINT); then no clip, however long ago it said it.
         """
         return self.bot_started_at > max(self.user_started_at, self.turn_over_at, self.woke_at)
 

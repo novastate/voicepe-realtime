@@ -188,8 +188,9 @@ async def bana0_miss(provider: str, service, text: str = "") -> None:
         await service.answer_turn_text(text)
     elif supports_client_events(provider):
         await bana0.be_om_svar(service)
+        service.arm_silence_ack()
     else:
-        await service.answer_turn()
+        await service.answer_turn()  # arms the silence ack at its activityEnd
 
 
 def supports_client_events(provider: str) -> bool:
@@ -209,6 +210,10 @@ def build_service(provider: str, options: ProviderOptions, tools: List[Dict[str,
     Returns:
         A pipecat LLMService.
     """
+    # The one place every engine's tools pass: slow tools learn to say what
+    # they are about to do (early_ack.with_ack_hint, 0.25.6).
+    from app.early_ack import with_ack_hint
+    tools = with_ack_hint(tools)
     from app.providers.sovlage import SovlageMixin, sovlage_pa
     if _known(provider) == OPENAI:
         from app.providers import openai_realtime

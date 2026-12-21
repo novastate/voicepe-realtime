@@ -173,3 +173,20 @@ def test_provider_options_for_xai(monkeypatch):
     assert o.vad_silence_duration_ms == 900 and o.semantic_vad_create_response is False
 
 
+@pytest.mark.asyncio
+async def test_ack_comes_in_the_xai_voice(monkeypatch):
+    from app.main import Application
+    from app.phase_emitter import TurnLiveness
+    xai = AsyncMock(return_value=b"X" * 4800)
+    monkeypatch.setattr("app.main.xai_tts", xai)
+    app = object.__new__(Application)
+    app._last_early_ack, app._ack_clips = None, {}
+    app.voice = "cedar"
+    app.xai_api_key, app.xai_voice = "xai-key", "castor"
+    app.enrollment_conductor = SimpleNamespace(_tts=AsyncMock(return_value=b"\0" * 4800))
+    app._guarded_say = AsyncMock()
+    connection = SimpleNamespace(turn_liveness=TurnLiveness(), device_id="kontoret", provider=XAI)
+    await app._early_ack(connection, time.monotonic())
+    assert xai.await_args.args[1:] == ("xai-key", "castor")
+    assert app._guarded_say.await_args.kwargs["pcm"] == b"X" * 4800
+    app.enrollment_conductor._tts.assert_not_awaited()
