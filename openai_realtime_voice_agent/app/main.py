@@ -182,14 +182,14 @@ async def probe_engine(provider: str) -> bool:
     """
     import httpx
 
-    from app.providers import GEMINI, OPENAI, OPENAI_LIVE, OPENAI_LIVE_11, XAI
+    from app.providers import GEMINI, OPENAI, XAI
 
     params = None
     if provider == XAI:
         key = (os.environ.get("XAI_API_KEY") or "").strip()
         url = "https://api.x.ai/v1/models"
         headers = {"Authorization": f"Bearer {key}"}
-    elif provider in (OPENAI, OPENAI_LIVE, OPENAI_LIVE_11):
+    elif provider == OPENAI:
         key = (os.environ.get("OPENAI_API_KEY") or "").strip()
         url = "https://api.openai.com/v1/models"
         headers = {"Authorization": f"Bearer {key}"}
@@ -740,12 +740,6 @@ class Application:
         self.gemini_voice = os.environ.get("GEMINI_VOICE", "").strip()
         # xAI Grok Voice (0.25.0). rex is the default; helios is the deepest
         # male voice measured (median F0 92 Hz against rex's 108).
-        # OpenAI Live (0.28.0, raawr US-025): the same key as OpenAI.
-        self.openai_live_model = os.environ.get("OPENAI_LIVE_MODEL", "").strip() or "gpt-live-1"
-        self.openai_live_voice = os.environ.get("OPENAI_LIVE_VOICE", "").strip() or "marin"
-        # gpt-live-1.1 prototype (branch live-gpt-11): its own model and voice knobs, the same key.
-        self.openai_live11_model = os.environ.get("OPENAI_LIVE11_MODEL", "").strip() or "gpt-live-1.1"
-        self.openai_live11_voice = os.environ.get("OPENAI_LIVE11_VOICE", "").strip() or self.openai_live_voice
         self.xai_api_key = os.environ.get("XAI_API_KEY", "").strip()
         self.xai_model = os.environ.get("XAI_MODEL", "").strip() or "grok-voice-latest"
         self.xai_voice = os.environ.get("XAI_VOICE", "").strip() or "rex"
@@ -838,37 +832,13 @@ class Application:
         Returns:
             A ProviderOptions. The TONE is the same for every engine: the shared
             rules (gemensam_ton.TON_GEMENSAM) come before Core's text. Not the rest:
-            gpt-live-1.1 gets the tone inside its own LIVE11_HUVUD/LIVE11_POLICY
-            (added by the engine) and Core's text + the language rule + today, but no
-            tool-bound additions (fraga_core, klockan_nu, memory, AVBROTT) -- it has
-            no tools and delegates. Gemini, xAI and OpenAI realtime get
+            Gemini, xAI and OpenAI realtime get
             _instructions(rum): the shared tone, Core's text, the language rule,
             AVBROTT per room, memory/skills, the tool additions and today.
         """
-        from app.providers import GEMINI, OPENAI_LIVE, OPENAI_LIVE_11, XAI, ProviderOptions
+        from app.providers import GEMINI, XAI, ProviderOptions
 
-        if provider == OPENAI_LIVE_11:
-            # Björn's own text (Core's soul, bjorn_karna) + the language rule + today. Not the tool-bound additions
-            # (fraga_core, klockan_nu, memory tools, AVBROTT): Live has no tools here; it delegates to Core, and its
-            # conversation policies are added by the engine (openai_live_11.LIVE11_POLICY).
-            return ProviderOptions(
-                api_key=self.openai_api_key,
-                model=self.openai_live11_model,
-                voice=self.openai_live11_voice,
-                instructions=self.instructions + SPRAKLAS + self.idag.block(),
-                max_output_tokens=self.max_output_tokens,
-                gemini_turn_silence_ms=self.gemini_turn_silence_ms,
-            )
         instructions = self._instructions(rum)
-        if provider == OPENAI_LIVE:
-            return ProviderOptions(
-                api_key=self.openai_api_key,
-                model=self.openai_live_model,
-                voice=self.openai_live_voice,
-                instructions=instructions,
-                max_output_tokens=self.max_output_tokens,
-                gemini_turn_silence_ms=self.gemini_turn_silence_ms,
-            )
         if provider == GEMINI:
             return ProviderOptions(
                 api_key=self.gemini_api_key,
@@ -1135,7 +1105,7 @@ class Application:
                 except Exception as e:
                     logger.warning(f"⚠️ Idag: no weather/calendar for this session ({e!r})")
                 options = self.provider_options(provider, rum)
-            if connection.ha_verktyg_saknas and provider != "openai_live_11":   # 1.1 has no HA tools of its own
+            if connection.ha_verktyg_saknas:
                 options.instructions += HA_VERKTYG_SAKNAS
             options.rum = rum
             service = build_service(provider, options, all_tools)
