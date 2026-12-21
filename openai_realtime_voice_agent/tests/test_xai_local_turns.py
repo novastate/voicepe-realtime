@@ -65,7 +65,6 @@ def _wired(events, monkeypatch, **over):
     service.push_frame = AsyncMock(side_effect=lambda frame, *a: pushed.append(type(frame)))
     service.start_ttfb_metrics = service.start_processing_metrics = AsyncMock()
     service.turn_liveness = TurnLiveness()
-    service.early_ack = AsyncMock()
     return service, sent, pushed
 
 
@@ -97,7 +96,7 @@ async def test_xai_turn_detection_server_keeps_server_vad():
 async def test_a_local_turn_is_committed_and_answered(monkeypatch):
     """Nothing reaches xAI before speech; then the pre-roll, the speech, and at
     the local silence: commit + response.create, phase frames, and the
-    silence ack armed (it fires: the model said nothing)."""
+    no silence ack (the fixed "Ett ögonblick" clips are gone)."""
     service, sent, pushed = _wired([None, None, "start", None, "end"], monkeypatch)
     for b in range(5):
         await service._send_user_audio(_frame(b))
@@ -109,7 +108,6 @@ async def test_a_local_turn_is_committed_and_answered(monkeypatch):
     assert pushed == [UserStartedSpeakingFrame, UserStoppedSpeakingFrame]
     assert service._turns.rates == [24000] * 5
     await asyncio.sleep(0.15)
-    service.early_ack.assert_awaited_once()
 
 
 @pytest.mark.asyncio
