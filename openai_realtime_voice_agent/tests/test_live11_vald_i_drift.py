@@ -1,45 +1,33 @@
-"""The office pin to gpt-live-1.1 must take effect, and an engine this build does not know must never be dropped silently.
+"""An engine this build does not know must never be dropped silently.
 
 2026-12-19: /etc/raawr-rostagent.env said DEVICE_PROVIDERS=koket=gemini,kontoret=openai_live_11, but the deployed main
 had no openai_live_11. device_provider() skipped the pin without a word and the office ran Gemini with a male voice for
-days. These tests use the production env line as it stands on core.
+days. Since US-1134 Kontoret is served by Comms' audio bridge and this build has no openai_live_11 on purpose: a leftover
+line in the env must give a WARNING at startup and follow the router, never a silent skip.
 """
 import logging
 
 import pytest
 
 from app import providers
-from app.providers import (GEMINI, OPENAI_LIVE_11, ProviderOptions, build_service, device_provider,
-                           okanda_device_providers)
-from app.providers.openai_live_11 import OpenAILive11Service
+from app.providers import device_provider, okanda_device_providers
 
 DRIFTRADEN = "koket=gemini,kontoret=openai_live_11"
 
 
 @pytest.fixture(autouse=True)
-def _rent(monkeypatch, tmp_path):
+def _rent(monkeypatch):
     monkeypatch.setattr(providers, "_ENHET_FEL", {})
     monkeypatch.setattr(providers, "_OKAND_VARNAD", set())
-    monkeypatch.setenv("LIVE11_ROST_FIL", str(tmp_path / "rost.json"))
 
 
-def test_driftraden_valjer_live11_for_kontoret_och_bygger_den_med_rosten_marin(monkeypatch):
-    monkeypatch.setenv("DEVICE_PROVIDERS", DRIFTRADEN)
-    monkeypatch.setenv("OPENAI_LIVE11_VOICES", "marin")
-    motor = device_provider("kontoret")
-    assert motor == OPENAI_LIVE_11                      # not None: None means "follow the router" = Gemini
-    assert device_provider("koket") == GEMINI
-    s = build_service(motor, ProviderOptions(api_key="k", model="", voice="", instructions="x"), [])
-    assert isinstance(s, OpenAILive11Service)
-    assert s.session_config()["audio"]["output"] == {"voice": "marin"}
-
-
-def test_driftraden_ger_ingen_varning(monkeypatch, caplog):
+def test_kvarlamnad_driftrad_for_kontoret_ger_varning_och_foljer_routern(monkeypatch, caplog):
     monkeypatch.setenv("DEVICE_PROVIDERS", DRIFTRADEN)
     with caplog.at_level(logging.WARNING, logger=providers.logger.name):
-        assert okanda_device_providers() == []
-        device_provider("kontoret")
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert okanda_device_providers() == ["kontoret=openai_live_11"]
+        assert device_provider("kontoret") is None
+        assert device_provider("koket") == "gemini"
+    assert any("unknown engine in 'kontoret=openai_live_11'" in r.getMessage() for r in caplog.records)
 
 
 def test_okand_motor_loggar_warning_vid_start_och_vid_val(monkeypatch, caplog):

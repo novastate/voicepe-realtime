@@ -1095,4 +1095,4 @@ def test_us256_varje_plats_som_koar_sluthandelsen_fastlaser_turens_id_forst():
                 faster = [c.lineno for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
                           and c.func.attr == "fasta_tur" and isinstance(c.func.value, ast.Name) and c.func.value.id == "bana0"]
                 assert any(l < n.lineno for l in faster), f"{fil}:{n.lineno} uses the turn end without an earlier bana0.fasta_tur(...)"
-    assert hittade >= 3, hittade
+    assert hittade >= 2, hittade
